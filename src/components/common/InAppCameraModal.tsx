@@ -11,13 +11,14 @@ import {
 } from 'lucide-react';
 
 export interface CameraCapturedPhoto {
-  dataUrl: string;
+  file: File;
+  previewUrl: string;
   sizeKb: number;
 }
 
 interface ExistingPhotoPreview {
   id: string;
-  dataUrl: string;
+  previewUrl: string;
   sizeKb: number;
 }
 
@@ -32,72 +33,74 @@ interface InAppCameraModalProps {
   onClose: () => void;
 }
 
-const MAX_CAPTURE_DIM = 960;
-const PRIMARY_JPEG_QUALITY = 0.62;
-const SECONDARY_CAPTURE_DIM = 800;
-const SECONDARY_JPEG_QUALITY = 0.5;
-const MAX_TARGET_BYTES = 180 * 1024;
-
-function dataUrlByteSize(dataUrl: string): number {
-  const commaIdx = dataUrl.indexOf(',');
-  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-  return Math.round((base64.length * 3) / 4);
+function formatPhotoSize(sizeKb: number): string {
+  if (sizeKb >= 1024) {
+    return `${(sizeKb / 1024).toFixed(1)} MB`;
+  }
+  return `${sizeKb} KB`;
 }
 
-function captureVideoFrameCompressed(video: HTMLVideoElement): CameraCapturedPhoto | null {
-  const srcWidth = video.videoWidth || 1280;
-  const srcHeight = video.videoHeight || 720;
-  if (srcWidth <= 0 || srcHeight <= 0) return null;
+/**
+ * Captures the original full-resolution camera photo without resizing or compression:
+ * 1) Uses native ImageCapture.takePhoto() when available for full camera sensor resolution.
+ * 2) Falls back to full native video dimensions at 100% quality (no downscaling).
+ */
+async function captureOriginalPhoto(
+  video: HTMLVideoElement,
+  stream: MediaStream | null
+): Promise<CameraCapturedPhoto | null> {
+  const filename = `photo_${Date.now()}.jpg`;
 
-  const renderAt = (maxDim: number, quality: number): string | null => {
-    let width = srcWidth;
-    let height = srcHeight;
-    if (width > maxDim || height > maxDim) {
-      if (width >= height) {
-        height = Math.max(1, Math.round((maxDim / width) * height));
-        width = maxDim;
-      } else {
-        width = Math.max(1, Math.round((maxDim / height) * width));
-        height = maxDim;
+  // 1. Prefer native ImageCapture API for true original full-sensor still photo
+  try {
+    const videoTrack = stream?.getVideoTracks()?.[0];
+    const ImageCaptureCtor = (window as unknown as { ImageCapture?: new (track: MediaStreamTrack) => { takePhoto: () => Promise<Blob> } }).ImageCapture;
+    if (videoTrack && ImageCaptureCtor) {
+      const imageCapture = new ImageCaptureCtor(videoTrack);
+      const blob = await imageCapture.takePhoto();
+      if (blob && blob.size > 0) {
+        const mime = blob.type || 'image/jpeg';
+        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+        const file = new File([blob], `photo_${Date.now()}.${ext}`, { type: mime });
+        return {
+          file,
+          previewUrl: URL.createObjectURL(file),
+          sizeKb: Math.max(1, Math.round(file.size / 1024)),
+        };
       }
     }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    try {
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return null;
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(video, 0, 0, width, height);
-      return canvas.toDataURL('image/jpeg', quality);
-    } finally {
-      // Immediately release native GPU/RAM canvas backing buffer
-      canvas.width = 0;
-      canvas.height = 0;
-    }
-  };
-
-  let dataUrl = renderAt(MAX_CAPTURE_DIM, PRIMARY_JPEG_QUALITY);
-  if (!dataUrl) return null;
-
-  let bytes = dataUrlByteSize(dataUrl);
-  if (bytes > MAX_TARGET_BYTES) {
-    const tighter = renderAt(SECONDARY_CAPTURE_DIM, SECONDARY_JPEG_QUALITY);
-    if (tighter) {
-      const tighterBytes = dataUrlByteSize(tighter);
-      if (tighterBytes < bytes) {
-        dataUrl = tighter;
-        bytes = tighterBytes;
-      }
-    }
+  } catch {
+    // Fall back to full-resolution video frame capture below
   }
 
-  return {
-    dataUrl,
-    sizeKb: Math.max(1, Math.round(bytes / 1024)),
-  };
+  // 2. Full native video resolution capture (zero resizing, quality 1.0)
+  const srcWidth = video.videoWidth || 1920;
+  const srcHeight = video.videoHeight || 1080;
+  if (srcWidth <= 0 || srcHeight <= 0) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = srcWidth;
+  canvas.height = srcHeight;
+  try {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, srcWidth, srcHeight);
+
+    const blob = await new Promise<Blob | null>(resolve =>
+      canvas.toBlob(b => resolve(b), 'image/jpeg', 1.0)
+    );
+    if (!blob) return null;
+
+    const file = new File([blob], filename, { type: 'image/jpeg' });
+    return {
+      file,
+      previewUrl: URL.createObjectURL(file),
+      sizeKb: Math.max(1, Math.round(file.size / 1024)),
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
@@ -159,20 +162,25 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
       try {
         let stream: MediaStream;
         try {
+          // Request full native camera resolution (no artificial downscale cap)
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: requestedFacing },
-              width: { ideal: 1280, max: 1600 },
-              height: { ideal: 720, max: 1200 },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
             },
             audio: false,
           });
         } catch {
-          // Retry with minimal constraints for broad Android WebView compatibility
           stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
+            video: { facingMode: { ideal: requestedFacing } },
             audio: false,
-          });
+          }).catch(() =>
+            navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            })
+          );
         }
 
         streamRef.current = stream;
@@ -218,7 +226,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
 
   const isLimitReached = existingPhotos.length >= maxPhotos;
 
-  const handleSnap = () => {
+  const handleSnap = async () => {
     if (isLimitReached || isCapturing || isStarting || cameraError) return;
     const video = videoRef.current;
     if (!video || video.readyState < 2) return;
@@ -228,7 +236,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
     window.setTimeout(() => setIsFlashing(false), 120);
 
     try {
-      const snapped = captureVideoFrameCompressed(video);
+      const snapped = await captureOriginalPhoto(video, streamRef.current);
       if (snapped) {
         onCapture(snapped);
       }
@@ -256,7 +264,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
             </h3>
           </div>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Picha {existingPhotos.length}/{maxPhotos} • Zinawekwa kwa ukubwa mdogo kuokoa bando
+            Picha {existingPhotos.length}/{maxPhotos} · Ubora halisi (Original)
           </p>
         </div>
 
@@ -344,12 +352,12 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
             {existingPhotos.map((photo, idx) => (
               <div key={photo.id} className="relative shrink-0">
                 <img
-                  src={photo.dataUrl}
+                  src={photo.previewUrl}
                   alt={`Picha ${idx + 1}`}
                   className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-500/60"
                 />
                 <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-[9px] font-mono text-emerald-300">
-                  {photo.sizeKb}KB
+                  {formatPhotoSize(photo.sizeKb)}
                 </span>
                 <button
                   type="button"
@@ -364,7 +372,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
           </div>
         )}
 
-        {/* Hidden Gallery / File Fallback Input (no forced capture attribute so Android won't kill WebView on 2nd photo) */}
+        {/* Hidden Gallery / File Input (uploads exact original file untouched) */}
         <input
           ref={fallbackInputRef}
           type="file"

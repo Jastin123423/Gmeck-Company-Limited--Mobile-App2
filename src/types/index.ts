@@ -432,6 +432,7 @@ export interface CustomerRecordItem {
   unitPrice: number;
   total: number;
   imageUrls: string[];
+  imei?: string;
 }
 
 export interface CustomerRecord {
@@ -439,6 +440,7 @@ export interface CustomerRecord {
   customerName: string;
   phoneNumber: string;
   imageUrls: string[];
+  imei?: string;
   saleId?: string;
   receiptNumber?: string;
   shopId?: string;

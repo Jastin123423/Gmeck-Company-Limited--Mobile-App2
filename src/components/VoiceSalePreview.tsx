@@ -31,6 +31,7 @@ interface Props {
   result: VoiceSaleResult;
   defaultPaymentMethod?: string;
   currencySymbol?: string;
+  isOnline?: boolean;
   onConfirm: (payload: {
     shopId: string | null;
     paymentMethod: string;
@@ -72,6 +73,7 @@ export const VoiceSalePreview: React.FC<Props> = ({
   result,
   defaultPaymentMethod = 'CASH',
   currencySymbol = 'TZS',
+  isOnline = true,
   onConfirm,
   onCancel,
 }) => {
@@ -117,11 +119,11 @@ export const VoiceSalePreview: React.FC<Props> = ({
   );
   const anyBlocked = health.includes('blocked');
   const anyReview  = health.includes('review');
-  const canConfirm = items.length > 0 && !anyBlocked && !!paymentMethod;
+  const canConfirm = isOnline && items.length > 0 && !anyBlocked && !!paymentMethod;
   const needsAttention = anyBlocked || anyReview || result.needsManualReview;
 
   const handleConfirm = async () => {
-    if (!canConfirm) return;
+    if (!canConfirm || !isOnline) return;
     setSaving(true);
     try {
       await onConfirm({
@@ -384,6 +386,12 @@ export const VoiceSalePreview: React.FC<Props> = ({
 
         {/* ── Sticky footer ── */}
         <div className="border-t border-slate-800 bg-slate-950/90 backdrop-blur px-4 sm:px-5 py-3 space-y-2.5">
+          {!isOnline && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-[11px] font-semibold text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Hakuna intaneti. Washa intaneti ili kukamilisha mauzo.</span>
+            </div>
+          )}
           {needsAttention && (
             <div className="flex items-center gap-1.5 text-[10px] text-amber-300">
               <AlertTriangle className="w-3 h-3 shrink-0" />

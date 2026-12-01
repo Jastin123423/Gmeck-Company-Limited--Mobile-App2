@@ -7,8 +7,6 @@ import {
   Package,
   Store,
   Image as ImageIcon,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   User as UserIcon,
   Receipt,
@@ -16,6 +14,9 @@ import {
   Clock,
   Tag,
   TrendingUp,
+  Hash,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CustomerRecord, CustomerRecordItem } from '../../types';
@@ -23,6 +24,7 @@ import { CloudflareApi } from '../../services/cloudflareApi';
 import { db } from '../../db/storage';
 import { formatCurrency } from '../../utils/formatters';
 import { getShopAdminShopIds, isPlatformAdmin, isShopAdmin } from '../../utils/permissions';
+import { FullScreenImageLightbox } from '../common/FullScreenImageLightbox';
 
 interface LightboxState {
   images: Array<{ url: string; caption?: string }>;
@@ -62,9 +64,17 @@ export const AdminCustomers: React.FC = () => {
   const [remoteRecords, setRemoteRecords] = useState<CustomerRecord[]>([]);
   const [isSearchingRemote, setIsSearchingRemote] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [copiedImeiKey, setCopiedImeiKey] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteRecord, setConfirmDeleteRecord] = useState<CustomerRecord | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCopyImei = (imeiValue: string, key: string) => {
+    if (!imeiValue) return;
+    navigator.clipboard?.writeText(imeiValue).catch(() => {});
+    setCopiedImeiKey(key);
+    window.setTimeout(() => setCopiedImeiKey(prev => (prev === key ? null : prev)), 1500);
+  };
 
   const settings = dbState.settings;
   const currency = settings.currencySymbol || 'TSh';
@@ -138,28 +148,6 @@ export const AdminCustomers: React.FC = () => {
     };
   }, [trimmedQuery, showRecent, isResultsView]);
 
-  // Keyboard navigation inside photo lightbox
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setLightbox(null);
-      } else if (e.key === 'ArrowRight') {
-        setLightbox(prev =>
-          prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null
-        );
-      } else if (e.key === 'ArrowLeft') {
-        setLightbox(prev =>
-          prev
-            ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
-            : null
-        );
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox]);
-
   // Merge local + remote records, enforce Shop Admin scoping
   const allScopedRecords = useMemo(() => {
     const mergedMap = new Map<string, CustomerRecord>();
@@ -173,6 +161,7 @@ export const AdminCustomers: React.FC = () => {
         mergedMap.set(r.id, {
           ...existing,
           ...r,
+          imei: r.imei || existing?.imei,
           items: r.items && r.items.length > 0 ? r.items : existing?.items,
           imageUrls: r.imageUrls && r.imageUrls.length > 0 ? r.imageUrls : existing?.imageUrls || [],
         });
@@ -199,7 +188,7 @@ export const AdminCustomers: React.FC = () => {
     return list;
   }, [dbState.customerRecords, remoteRecords, platformAdm, shopAdm, managedShopIds, salesById]);
 
-  // Filtered search results (matches customer name or phone number, including digits-only phone match)
+  // Filtered search results (matches customer name, phone number, or IMEI)
   const searchResults = useMemo(() => {
     if (!trimmedQuery) {
       return showRecent ? allScopedRecords.slice(0, 20) : [];
@@ -212,7 +201,11 @@ export const AdminCustomers: React.FC = () => {
       const rawPhoneMatch = (record.phoneNumber || '').toLowerCase().includes(qLower);
       const normalizedPhoneMatch =
         qDigits.length >= 3 && normalizePhone(record.phoneNumber || '').includes(qDigits);
-      return nameMatch || rawPhoneMatch || normalizedPhoneMatch;
+      const recordImeiMatch = (record.imei || '').toLowerCase().includes(qLower);
+      const itemImeiMatch = (record.items || []).some(it =>
+        (it.imei || '').toLowerCase().includes(qLower)
+      );
+      return nameMatch || rawPhoneMatch || normalizedPhoneMatch || recordImeiMatch || itemImeiMatch;
     });
   }, [allScopedRecords, trimmedQuery, showRecent]);
 
@@ -221,7 +214,7 @@ export const AdminCustomers: React.FC = () => {
     const linkedSale = record.saleId ? salesById.get(record.saleId) : undefined;
 
     if (Array.isArray(record.items) && record.items.length > 0) {
-      return record.items.map(item => {
+      return record.items.map((item, idx) => {
         const prod = productsById.get(item.productId);
         const saleLine = linkedSale?.items.find(si => si.productId === item.productId);
         const purchasePrice =
@@ -238,6 +231,7 @@ export const AdminCustomers: React.FC = () => {
           unit: item.unit || prod?.unit,
           purchasePrice,
           imageUrls: Array.isArray(item.imageUrls) ? item.imageUrls : [],
+          imei: item.imei || (idx === 0 ? record.imei : undefined),
         };
       });
     }
@@ -259,6 +253,7 @@ export const AdminCustomers: React.FC = () => {
           unitPrice: saleItem.unitPrice,
           total: saleItem.total,
           imageUrls: idx === 0 ? record.imageUrls || [] : [],
+          imei: idx === 0 ? record.imei : undefined,
         };
       });
     }
@@ -332,7 +327,7 @@ export const AdminCustomers: React.FC = () => {
               Taarifa za Wateja
             </h1>
             <p className="mt-2.5 text-sm sm:text-base text-slate-400 max-w-lg">
-              Tafuta kwa jina la mteja au namba ya simu ili kuona picha za bidhaa na ripoti kamili ya mauzo.
+              Tafuta kwa jina la mteja, namba ya simu, au IMEI ili kuona picha za bidhaa na ripoti kamili ya mauzo.
             </p>
 
             {/* Google-style Pill Search Bar */}
@@ -345,7 +340,7 @@ export const AdminCustomers: React.FC = () => {
                   type="text"
                   value={query}
                   onChange={e => setQuery(e.target.value)}
-                  placeholder="Andika jina la mteja au namba ya simu..."
+                  placeholder="Andika jina la mteja, namba ya simu, au IMEI..."
                   autoComplete="off"
                   autoFocus
                   className="flex-1 bg-transparent text-sm sm:text-base text-white placeholder-slate-500 focus:outline-none min-w-0"
@@ -412,7 +407,7 @@ export const AdminCustomers: React.FC = () => {
                     type="text"
                     value={query}
                     onChange={e => setQuery(e.target.value)}
-                    placeholder="Tafuta kwa jina la mteja au namba ya simu..."
+                    placeholder="Tafuta kwa jina la mteja, namba ya simu, au IMEI..."
                     autoComplete="off"
                     className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none min-w-0"
                   />
@@ -555,10 +550,18 @@ export const AdminCustomers: React.FC = () => {
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-semibold text-slate-300">
-                            <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>{allRecordGallery.length} Picha</span>
-                          </span>
+                          {allRecordGallery.length > 0 && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-semibold text-slate-300">
+                              <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>{allRecordGallery.length} Picha</span>
+                            </span>
+                          )}
+                          {(record.imei || resolvedItems.some(it => it.imei)) && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono font-semibold text-sky-300">
+                              <Hash className="w-3.5 h-3.5 text-sky-400" />
+                              <span>IMEI</span>
+                            </span>
+                          )}
                           {platformAdm && (
                             <button
                               type="button"
@@ -681,12 +684,41 @@ export const AdminCustomers: React.FC = () => {
                                     </div>
                                   </div>
 
+                                  {/* Per-Product IMEI Display */}
+                                  {item.imei && (
+                                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-800">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <Hash className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                        <span className="text-[11px] font-semibold text-slate-400 shrink-0">
+                                          IMEI / Serial:
+                                        </span>
+                                        <span className="text-xs font-mono font-bold text-white break-all select-all">
+                                          {item.imei}
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleCopyImei(item.imei!, `${record.id}-${idx}`)
+                                        }
+                                        title="Nakili IMEI"
+                                        className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+                                      >
+                                        {copiedImeiKey === `${record.id}-${idx}` ? (
+                                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  )}
+
                                   {/* Per-Product Photos */}
                                   {itemPhotos.length > 0 && (
                                     <div className="pt-1">
                                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
                                         <ImageIcon className="w-3 h-3 text-emerald-400" />
-                                        <span>Picha za Bidhaa ({itemPhotos.length})</span>
+                                        <span>Picha za Bidhaa ({itemPhotos.length}) · Bonyeza kukuza</span>
                                       </div>
                                       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                                         {itemPhotos.map((url, pIdx) => (
@@ -695,12 +727,13 @@ export const AdminCustomers: React.FC = () => {
                                             type="button"
                                             onClick={() => openUrlInGallery(url)}
                                             className="group relative aspect-square rounded-xl overflow-hidden bg-slate-900 border border-slate-700 hover:border-emerald-400 transition focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                            title="Bonyeza kuona picha kubwa"
+                                            title="Bonyeza kuona picha kubwa (Full Screen & Zoom)"
                                           >
                                             <img
                                               src={url}
                                               alt={`${item.productName} - Picha ${pIdx + 1}`}
                                               loading="lazy"
+                                              referrerPolicy="no-referrer"
                                               className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
                                             />
                                           </button>
@@ -714,9 +747,34 @@ export const AdminCustomers: React.FC = () => {
                           </div>
                         ) : (
                           /* Fallback summary when an older record has no linked sale items */
-                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-400 flex items-center justify-between gap-2">
-                            <span>Tarehe ya Kurekodiwa: <strong className="text-slate-200">{formatDisplayDateTime(saleDateIso)}</strong></span>
-                            <span className="text-slate-500">Hakuna maelezo ya bidhaa yaliyounganishwa</span>
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-400 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span>Tarehe ya Kurekodiwa: <strong className="text-slate-200">{formatDisplayDateTime(saleDateIso)}</strong></span>
+                              <span className="text-slate-500">Hakuna maelezo ya bidhaa yaliyounganishwa</span>
+                            </div>
+                            {record.imei && (
+                              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Hash className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                  <span className="font-semibold text-slate-400">IMEI / Serial:</span>
+                                  <span className="font-mono font-bold text-white break-all select-all">
+                                    {record.imei}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyImei(record.imei!, `${record.id}-root`)}
+                                  title="Nakili IMEI"
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+                                >
+                                  {copiedImeiKey === `${record.id}-root` ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -759,80 +817,13 @@ export const AdminCustomers: React.FC = () => {
         </div>
       )}
 
-      {/* Full-Screen Photo Lightbox */}
+      {/* True Full-Screen Zoomable Photo Lightbox */}
       {lightbox && lightbox.images[lightbox.index] && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-sm flex flex-col items-center justify-center p-4"
-          onClick={() => setLightbox(null)}
-        >
-          <div
-            className="relative max-w-3xl w-full bg-slate-900 border border-slate-700 rounded-2xl overflow-hidden shadow-2xl"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-4 py-3 bg-slate-950/90 border-b border-slate-800">
-              <div className="text-xs sm:text-sm font-semibold text-white truncate pr-4">
-                {lightbox.images[lightbox.index].caption || 'Picha ya Bidhaa'}
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="text-xs font-mono text-slate-400">
-                  {lightbox.index + 1} / {lightbox.images.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLightbox(null)}
-                  aria-label="Funga picha"
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="relative bg-black flex items-center justify-center min-h-[300px]">
-              <img
-                src={lightbox.images[lightbox.index].url}
-                alt={lightbox.images[lightbox.index].caption || 'Picha ya bidhaa'}
-                className="w-full max-h-[72vh] object-contain"
-              />
-
-              {lightbox.images.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLightbox(prev =>
-                        prev
-                          ? {
-                              ...prev,
-                              index: (prev.index - 1 + prev.images.length) % prev.images.length,
-                            }
-                          : null
-                      )
-                    }
-                    aria-label="Picha iliyotangulia"
-                    className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-slate-950/80 hover:bg-slate-800 text-white border border-slate-700 transition"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLightbox(prev =>
-                        prev
-                          ? { ...prev, index: (prev.index + 1) % prev.images.length }
-                          : null
-                      )
-                    }
-                    aria-label="Picha inayofuata"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-slate-950/80 hover:bg-slate-800 text-white border border-slate-700 transition"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+        <FullScreenImageLightbox
+          images={lightbox.images}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
       )}
 
       {/* Delete Confirmation Modal (Platform Admin only) */}

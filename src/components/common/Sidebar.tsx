@@ -291,6 +291,12 @@ export const Sidebar: React.FC = () => {
       ],
     },
     {
+      id: 'invoices',
+      label: 'Invoices',
+      icon: FileText,
+      iconColor: 'text-sky-400',
+    },
+    {
       id: 'stores',
       label: 'Stores & Transfer',
       icon: Car,

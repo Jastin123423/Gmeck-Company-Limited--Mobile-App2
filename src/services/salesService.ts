@@ -30,6 +30,13 @@ export class SalesService {
     },
     currentUser: User
   ): { success: boolean; sale?: Sale; error?: string } {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        success: false,
+        error: 'Hakuna intaneti. Mauzo mapya yanaweza kufanywa ukiwa na intaneti pekee.',
+      };
+    }
+
     if (!params.shopId) {
       return { success: false, error: 'Shop identification is required to process sale.' };
     }

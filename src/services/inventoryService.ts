@@ -168,6 +168,7 @@ export class InventoryService {
           entityId: movement.id,
           payload: {
             ...movement,
+            adjustmentMode: 'SET',
             totalStoreStock: nextTotalWarehouseStock,
             storeStocks: nextStoreStocks,
             ...(nextStoreDetails ? { storeDetails: nextStoreDetails } : {}),
@@ -244,7 +245,10 @@ export class InventoryService {
         operation: 'STOCK_ADJUSTMENT',
         entityType: 'INVENTORY',
         entityId: movement.id,
-        payload: movement,
+        payload: {
+          ...movement,
+          adjustmentMode: 'SET',
+        },
         status: 'PENDING',
         createdAt: nowIso,
       },

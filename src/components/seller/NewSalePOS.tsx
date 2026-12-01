@@ -25,6 +25,9 @@ import {
   Camera,
   Phone,
   User as UserIcon,
+  Hash,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { SalesService } from '../../services/salesService';
@@ -33,6 +36,7 @@ import { formatCurrency } from '../../utils/formatters';
 import { ProductThumbnail } from '../common/ProductThumbnail';
 import { ProductImageViewerModal } from '../common/ProductImageViewerModal';
 import { InAppCameraModal, CameraCapturedPhoto } from '../common/InAppCameraModal';
+import { FullScreenImageLightbox } from '../common/FullScreenImageLightbox';
 import { VoiceSaleService, VoiceSaleResult, VoiceSaleItem } from '../../services/voiceSaleService';
 import { VoiceSalePreview } from '../VoiceSalePreview';
 import { CloudflareApi } from '../../services/cloudflareApi';
@@ -47,156 +51,18 @@ const POS_DRAFT_STORAGE_KEY = 'diocres_pos_active_draft_v1';
 
 interface CapturedCustomerPhoto {
   id: string;
-  dataUrl: string;
+  file: File;
+  previewUrl: string;
   sizeKb: number;
   productId?: string;
   productName?: string;
 }
 
-const estimateDataUrlBytes = (dataUrl: string): number => {
-  const commaIdx = dataUrl.indexOf(',');
-  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-  return Math.round((base64.length * 3) / 4);
-};
-
-const dataUrlToJpegFile = (dataUrl: string, filename: string): File => {
-  const [header, base64] = dataUrl.split(',');
-  const mimeMatch = /data:(.*?);/.exec(header || '');
-  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-  const binary = atob(base64 || '');
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
+const formatPhotoSizeKb = (sizeKb: number): string => {
+  if (sizeKb >= 1024) {
+    return `${(sizeKb / 1024).toFixed(1)} MB`;
   }
-  return new File([bytes], filename, { type: mime });
-};
-
-const drawResizedToJpegDataUrl = (
-  source: CanvasImageSource,
-  srcWidth: number,
-  srcHeight: number,
-  maxDim: number,
-  quality: number
-): string | null => {
-  let width = srcWidth;
-  let height = srcHeight;
-  if (width > maxDim || height > maxDim) {
-    if (width >= height) {
-      height = Math.max(1, Math.round((maxDim / width) * height));
-      width = maxDim;
-    } else {
-      width = Math.max(1, Math.round((maxDim / height) * width));
-      height = maxDim;
-    }
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  try {
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return null;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(source, 0, 0, width, height);
-    return canvas.toDataURL('image/jpeg', quality);
-  } finally {
-    // Immediately release native GPU/RAM canvas buffer to prevent Android WebView OOM
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-};
-
-// Memory-safe fast client-side compression (downscales during decode to prevent Android OOM, targets ~50-150 KB JPEG)
-const compressCustomerPhotoToDataUrl = async (
-  file: File
-): Promise<{ dataUrl: string; sizeKb: number }> => {
-  let bitmap: ImageBitmap | null = null;
-  let fallbackImg: HTMLImageElement | null = null;
-  let objectUrl: string | null = null;
-
-  try {
-    let source: CanvasImageSource;
-    let srcWidth = 0;
-    let srcHeight = 0;
-
-    if (typeof createImageBitmap === 'function') {
-      try {
-        // Request downscaled decode first so 12MP-50MP phone photos never allocate massive RGBA buffers
-        bitmap = await createImageBitmap(file, {
-          resizeWidth: 960,
-          resizeQuality: 'medium',
-        } as ImageBitmapOptions);
-        source = bitmap;
-        srcWidth = bitmap.width;
-        srcHeight = bitmap.height;
-      } catch {
-        try {
-          bitmap = await createImageBitmap(file);
-          source = bitmap;
-          srcWidth = bitmap.width;
-          srcHeight = bitmap.height;
-        } catch {
-          bitmap = null;
-        }
-      }
-    }
-
-    if (!bitmap) {
-      objectUrl = URL.createObjectURL(file);
-      fallbackImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('Imeshindwa kusoma picha iliyopigwa.'));
-        img.src = objectUrl!;
-      });
-      source = fallbackImg;
-      srcWidth = fallbackImg.naturalWidth || fallbackImg.width;
-      srcHeight = fallbackImg.naturalHeight || fallbackImg.height;
-    }
-
-    // Pass 1: fast 960px longest side @ quality 0.62
-    let dataUrl = drawResizedToJpegDataUrl(source!, srcWidth, srcHeight, 960, 0.62);
-    if (!dataUrl) {
-      throw new Error('Imeshindwa kupunguza ukubwa wa picha.');
-    }
-
-    let bytes = estimateDataUrlBytes(dataUrl);
-    // Pass 2: if still > 180 KB, shrink quickly to 800px @ quality 0.50 to save mobile data
-    if (bytes > 180 * 1024) {
-      const tighter = drawResizedToJpegDataUrl(source!, srcWidth, srcHeight, 800, 0.5);
-      if (tighter) {
-        const tighterBytes = estimateDataUrlBytes(tighter);
-        if (tighterBytes < bytes) {
-          dataUrl = tighter;
-          bytes = tighterBytes;
-        }
-      }
-    }
-
-    return {
-      dataUrl,
-      sizeKb: Math.max(1, Math.round(bytes / 1024)),
-    };
-  } finally {
-    if (bitmap) {
-      try {
-        bitmap.close();
-      } catch {
-        // ignore
-      }
-    }
-    if (fallbackImg) {
-      fallbackImg.src = '';
-    }
-    if (objectUrl) {
-      try {
-        URL.revokeObjectURL(objectUrl);
-      } catch {
-        // ignore
-      }
-    }
-  }
+  return `${sizeKb} KB`;
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -268,21 +134,79 @@ export const NewSalePOS: React.FC = () => {
   const [assistantNameError, setAssistantNameError] = useState<boolean>(false);
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerVerifyMode, setCustomerVerifyMode] = useState<'PHOTO' | 'IMEI'>('PHOTO');
+  const [customerImei, setCustomerImei] = useState<string>('');
+  const [productImeis, setProductImeis] = useState<Record<string, string>>({});
   const [customerPhotos, setCustomerPhotos] = useState<CapturedCustomerPhoto[]>([]);
   const [customerFieldErrors, setCustomerFieldErrors] = useState<{
     name?: boolean;
     phone?: boolean;
     photos?: boolean;
   }>({});
-  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const [isLoadingPhoto, setIsLoadingPhoto] = useState(false);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [cameraTarget, setCameraTarget] = useState<{ productId?: string; productName?: string } | null>(null);
   const [processingLabel, setProcessingLabel] = useState<string>('');
-  const [previewCustomerPhotoUrl, setPreviewCustomerPhotoUrl] = useState<string | null>(null);
+  const [previewPhotoIndex, setPreviewPhotoIndex] = useState<number | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() => CloudflareApi.isOnline());
+  const [isCheckingConnection, setIsCheckingConnection] = useState<boolean>(false);
   const draftHydratedRef = useRef(false);
+
+  // Enforce Internet Connection for Creating New Sales
+  const verifyInternetConnection = async (showChecking = false): Promise<boolean> => {
+    if (!CloudflareApi.isOnline()) {
+      setIsOnline(false);
+      return false;
+    }
+    if (showChecking) setIsCheckingConnection(true);
+    try {
+      const reachable = await CloudflareApi.checkConnection();
+      const onlineNow = reachable && CloudflareApi.isOnline();
+      setIsOnline(onlineNow);
+      return onlineNow;
+    } finally {
+      if (showChecking) setIsCheckingConnection(false);
+    }
+  };
+
+  useEffect(() => {
+    verifyInternetConnection(false);
+
+    const handleOnline = () => {
+      setIsOnline(CloudflareApi.isOnline());
+      verifyInternetConnection(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        verifyInternetConnection(false);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const periodicCheck = window.setInterval(() => {
+      if (!CloudflareApi.isOnline()) {
+        setIsOnline(false);
+      } else {
+        verifyInternetConnection(false);
+      }
+    }, 20000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(periodicCheck);
+    };
+  }, []);
 
   // Sale Date — only Admin / Shop Admin can select a previous date; regular sellers always sell on Today
   const canBackdateSale = Boolean(currentUser && hasAdminAccess(currentUser));
@@ -331,6 +255,7 @@ export const NewSalePOS: React.FC = () => {
   const assistantInputRef = useRef<HTMLInputElement>(null);
   const customerNameInputRef = useRef<HTMLInputElement>(null);
   const customerPhoneInputRef = useRef<HTMLInputElement>(null);
+  const customerImeiInputRef = useRef<HTMLInputElement>(null);
   const customerPhotosBoxRef = useRef<HTMLDivElement>(null);
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
@@ -389,28 +314,32 @@ export const NewSalePOS: React.FC = () => {
       }
       if (typeof parsed.customerName === 'string') setCustomerName(parsed.customerName);
       if (typeof parsed.customerPhone === 'string') setCustomerPhone(parsed.customerPhone);
+      if (parsed.customerVerifyMode === 'IMEI' || parsed.customerVerifyMode === 'PHOTO') {
+        setCustomerVerifyMode(parsed.customerVerifyMode);
+      }
+      if (typeof parsed.customerImei === 'string') setCustomerImei(parsed.customerImei);
+      if (parsed.productImeis && typeof parsed.productImeis === 'object') {
+        setProductImeis(parsed.productImeis);
+      }
       if (typeof parsed.assistantName === 'string') setAssistantName(parsed.assistantName);
       if (typeof parsed.paymentMethod === 'string') setPaymentMethod(parsed.paymentMethod as PaymentMethod);
-      if (Array.isArray(parsed.customerPhotos) && parsed.customerPhotos.length > 0) {
-        const validPhotos = parsed.customerPhotos.filter(
-          (p: any) => p && typeof p.id === 'string' && typeof p.dataUrl === 'string' && p.dataUrl.startsWith('data:image/')
-        );
-        if (validPhotos.length > 0) setCustomerPhotos(validPhotos.slice(0, MAX_TOTAL_CUSTOMER_PHOTOS));
-      }
     } catch {
       // ignore corrupted draft
     }
   }, [dbState.products, targetShopId]);
 
-  // Persist compact POS draft to sessionStorage so cart & photos survive any unexpected mobile reload
+  // Persist compact POS draft to sessionStorage so cart & customer fields survive any unexpected mobile reload
   useEffect(() => {
     if (!draftHydratedRef.current) return;
     try {
+      const hasImeiDraft =
+        customerImei.trim().length > 0 ||
+        Object.values(productImeis).some(v => typeof v === 'string' && v.trim().length > 0);
       const hasContent =
         cart.length > 0 ||
         customerName.trim().length > 0 ||
         customerPhone.trim().length > 0 ||
-        customerPhotos.length > 0;
+        hasImeiDraft;
       if (!hasContent) {
         sessionStorage.removeItem(POS_DRAFT_STORAGE_KEY);
         return;
@@ -425,15 +354,27 @@ export const NewSalePOS: React.FC = () => {
         })),
         customerName,
         customerPhone,
+        customerVerifyMode,
+        customerImei,
+        productImeis,
         assistantName,
         paymentMethod,
-        customerPhotos,
       };
       sessionStorage.setItem(POS_DRAFT_STORAGE_KEY, JSON.stringify(draft));
     } catch {
       // sessionStorage quota exceeded — keep in memory gracefully
     }
-  }, [cart, customerName, customerPhone, assistantName, paymentMethod, customerPhotos, targetShopId]);
+  }, [
+    cart,
+    customerName,
+    customerPhone,
+    customerVerifyMode,
+    customerImei,
+    productImeis,
+    assistantName,
+    paymentMethod,
+    targetShopId,
+  ]);
 
   // ─────────────────────────────────────────────────────────────
   // MOST-SELLING RANK MAP
@@ -721,6 +662,15 @@ export const NewSalePOS: React.FC = () => {
   // Voice recording
   // ─────────────────────────────────────────────────────────────
   const startVoiceRecording = async () => {
+    if (!CloudflareApi.isOnline() || !isOnline) {
+      setIsOnline(false);
+      addToast({
+        type: 'error',
+        title: 'Hakuna Intaneti',
+        description: 'Mauzo mapya yamefungwa bila intaneti. Washa intaneti kwanza ili kuuza.',
+      });
+      return;
+    }
     setVoiceWarning(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -923,7 +873,24 @@ export const NewSalePOS: React.FC = () => {
 
   const removeFromCart = (productId: string) => {
     setCart(prev => prev.filter(i => i.product.id !== productId));
-    setCustomerPhotos(prev => prev.filter(p => p.productId !== productId));
+    setCustomerPhotos(prev => {
+      prev
+        .filter(p => p.productId === productId)
+        .forEach(p => {
+          try {
+            URL.revokeObjectURL(p.previewUrl);
+          } catch {
+            // ignore
+          }
+        });
+      return prev.filter(p => p.productId !== productId);
+    });
+    setProductImeis(prev => {
+      if (!(productId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[productId];
+      return copy;
+    });
   };
 
   const clearCart = () => {
@@ -932,6 +899,13 @@ export const NewSalePOS: React.FC = () => {
     } catch {
       // ignore
     }
+    customerPhotos.forEach(p => {
+      try {
+        URL.revokeObjectURL(p.previewUrl);
+      } catch {
+        // ignore
+      }
+    });
     setCart([]);
     setOverallDiscount(0);
     setAmountReceived('');
@@ -940,9 +914,12 @@ export const NewSalePOS: React.FC = () => {
     setAssistantNameError(false);
     setCustomerName('');
     setCustomerPhone('');
+    setCustomerVerifyMode('PHOTO');
+    setCustomerImei('');
+    setProductImeis({});
     setCustomerPhotos([]);
     setCustomerFieldErrors({});
-    setPreviewCustomerPhotoUrl(null);
+    setPreviewPhotoIndex(null);
     setIsCameraModalOpen(false);
     setCameraTarget(null);
     setCartSearchQuery('');
@@ -952,8 +929,13 @@ export const NewSalePOS: React.FC = () => {
   const getProductPhotos = (productId: string) =>
     customerPhotos.filter(p => p.productId === productId);
 
+  const hasAnyCustomerImei = (): boolean => {
+    if (customerImei.trim().length > 0) return true;
+    return Object.values(productImeis).some(v => typeof v === 'string' && v.trim().length > 0);
+  };
+
   const openCameraForProduct = (product?: { id: string; name: string }) => {
-    if (isCompressingPhoto || isProcessing) return;
+    if (isLoadingPhoto || isProcessing) return;
 
     if (customerPhotos.length >= MAX_TOTAL_CUSTOMER_PHOTOS) {
       addToast({
@@ -1011,7 +993,8 @@ export const NewSalePOS: React.FC = () => {
         ...prev,
         {
           id: generateUUID(),
-          dataUrl: captured.dataUrl,
+          file: captured.file,
+          previewUrl: captured.previewUrl,
           sizeKb: captured.sizeKb,
           productId: target?.productId,
           productName: target?.productName,
@@ -1021,6 +1004,7 @@ export const NewSalePOS: React.FC = () => {
     setCustomerFieldErrors(prev => ({ ...prev, photos: false }));
   };
 
+  // Attach original image files untouched (NO compression / NO resizing)
   const handleFallbackPhotoFiles = async (files: FileList) => {
     if (!files || files.length === 0) return;
 
@@ -1044,18 +1028,18 @@ export const NewSalePOS: React.FC = () => {
     }
 
     const filesToProcess = (Array.from(files) as File[]).slice(0, remainingSlots);
-    setIsCompressingPhoto(true);
+    setIsLoadingPhoto(true);
     try {
       const newlyCaptured: CapturedCustomerPhoto[] = [];
       for (const rawFile of filesToProcess) {
         if (!rawFile.type.startsWith('image/')) {
           throw new Error('Tafadhali chagua au piga faili la picha pekee.');
         }
-        const compressed = await compressCustomerPhotoToDataUrl(rawFile);
         newlyCaptured.push({
           id: generateUUID(),
-          dataUrl: compressed.dataUrl,
-          sizeKb: compressed.sizeKb,
+          file: rawFile,
+          previewUrl: URL.createObjectURL(rawFile),
+          sizeKb: Math.max(1, Math.round(rawFile.size / 1024)),
           productId: target?.productId,
           productName: target?.productName,
         });
@@ -1065,16 +1049,26 @@ export const NewSalePOS: React.FC = () => {
     } catch (err: any) {
       addToast({
         type: 'error',
-        title: 'Hitilafu ya Kamera',
-        description: err?.message || 'Imeshindwa kuchakata picha iliyopigwa.',
+        title: 'Hitilafu ya Picha',
+        description: err?.message || 'Imeshindwa kusoma picha iliyochaguliwa.',
       });
     } finally {
-      setIsCompressingPhoto(false);
+      setIsLoadingPhoto(false);
     }
   };
 
   const handleRemoveCustomerPhoto = (photoId: string) => {
-    setCustomerPhotos(prev => prev.filter(p => p.id !== photoId));
+    setCustomerPhotos(prev => {
+      const target = prev.find(p => p.id === photoId);
+      if (target) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+      return prev.filter(p => p.id !== photoId);
+    });
   };
 
   const validateCustomerDetailsIfEnabled = (): boolean => {
@@ -1082,13 +1076,13 @@ export const NewSalePOS: React.FC = () => {
 
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.trim();
-    const hasPhotos = customerPhotos.length > 0;
+    const hasVerification = customerPhotos.length > 0 || hasAnyCustomerImei();
 
-    if (!cleanName || !cleanPhone || !hasPhotos) {
+    if (!cleanName || !cleanPhone || !hasVerification) {
       setCustomerFieldErrors({
         name: !cleanName,
         phone: !cleanPhone,
-        photos: !hasPhotos,
+        photos: !hasVerification,
       });
 
       if (!cleanName) {
@@ -1107,12 +1101,20 @@ export const NewSalePOS: React.FC = () => {
           title: 'Namba ya Simu Inahitajika',
           description: 'Tafadhali jaza Namba ya Simu ya mteja kabla ya kukamilisha mauzo.',
         });
+      } else if (customerVerifyMode === 'IMEI') {
+        customerImeiInputRef.current?.focus();
+        customerImeiInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        addToast({
+          type: 'error',
+          title: 'Namba ya IMEI Inahitajika',
+          description: 'Tafadhali andika namba ya IMEI ya bidhaa au piga picha kabla ya kukamilisha mauzo.',
+        });
       } else {
         customerPhotosBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         addToast({
           type: 'error',
-          title: 'Picha ya Bidhaa Inahitajika',
-          description: 'Tafadhali piga angalau picha 1 ya bidhaa kabla ya kukamilisha mauzo.',
+          title: 'Picha au IMEI Inahitajika',
+          description: 'Tafadhali piga picha ya bidhaa au chagua "Andika IMEI" kabla ya kukamilisha mauzo.',
         });
       }
       return false;
@@ -1129,13 +1131,10 @@ export const NewSalePOS: React.FC = () => {
 
     const uploaded: Array<{ url: string; productId?: string }> = [];
     for (let i = 0; i < customerPhotos.length; i++) {
-      setProcessingLabel(`Inapakia picha ${i + 1}/${customerPhotos.length}...`);
+      setProcessingLabel(`Inapakia picha halisi ${i + 1}/${customerPhotos.length}...`);
       const photo = customerPhotos[i];
-      const fileToUpload = dataUrlToJpegFile(
-        photo.dataUrl,
-        `customer_${recordId}_${i}_${Date.now()}.jpg`
-      );
-      const uploadRes = await CloudflareApi.uploadCustomerPhoto(fileToUpload, recordId, i);
+      // Upload exact original file without any compression
+      const uploadRes = await CloudflareApi.uploadCustomerPhoto(photo.file, recordId, i);
       if (!uploadRes?.success || !uploadRes.url) {
         throw new Error(`Imeshindwa kupakia picha ya ${i + 1} kwenye R2.`);
       }
@@ -1154,8 +1153,9 @@ export const NewSalePOS: React.FC = () => {
     setProcessingLabel('Inahifadhi taarifa za mteja...');
     const now = new Date().toISOString();
     const allImageUrls = uploadedEntries.map(e => e.url);
+    const generalImei = customerImei.trim();
 
-    // Map per-product photos & exact sale item metrics (buying price, selling price, quantity, total)
+    // Map per-product photos, IMEIs & exact sale item metrics (buying price, selling price, quantity, total)
     const unlinkedUrls = uploadedEntries.filter(e => !e.productId).map(e => e.url);
     const recordItems: CustomerRecordItem[] = (sale.items || []).map((saleItem, idx) => {
       const matchedProduct = dbState.products.find(p => p.id === saleItem.productId);
@@ -1168,6 +1168,10 @@ export const NewSalePOS: React.FC = () => {
           : idx === 0 && unlinkedUrls.length > 0
             ? unlinkedUrls
             : [];
+      const itemImei =
+        (productImeis[saleItem.productId] || '').trim() ||
+        (idx === 0 && generalImei ? generalImei : '') ||
+        undefined;
 
       return {
         productId: saleItem.productId,
@@ -1183,14 +1187,27 @@ export const NewSalePOS: React.FC = () => {
         unitPrice: saleItem.unitPrice,
         total: saleItem.total,
         imageUrls: itemImages.slice(0, MAX_PHOTOS_PER_PRODUCT),
+        imei: itemImei,
       };
     });
+
+    const combinedImeiList = Array.from(
+      new Set(
+        [
+          generalImei,
+          ...Object.values(productImeis).map(v => (typeof v === 'string' ? v.trim() : '')),
+          ...recordItems.map(it => it.imei || ''),
+        ].filter(Boolean)
+      )
+    );
+    const recordImei = combinedImeiList.join(', ') || undefined;
 
     const record: CustomerRecord = {
       id: recordId,
       customerName: customerName.trim(),
       phoneNumber: customerPhone.trim(),
       imageUrls: allImageUrls,
+      imei: recordImei,
       saleId: sale.id,
       receiptNumber: sale.receiptNumber,
       shopId: sale.shopId,
@@ -1280,6 +1297,16 @@ export const NewSalePOS: React.FC = () => {
   const handleCompleteSale = async () => {
     if (!currentUser || isProcessing) return;
 
+    if (!CloudflareApi.isOnline() || !isOnline) {
+      setIsOnline(false);
+      addToast({
+        type: 'error',
+        title: 'Hakuna Intaneti',
+        description: 'Huwezi kufanya mauzo mapya bila intaneti. Washa intaneti kwanza ili kuendelea.',
+      });
+      return;
+    }
+
     if (cart.length === 0) {
       addToast({
         type: 'warning',
@@ -1337,9 +1364,21 @@ export const NewSalePOS: React.FC = () => {
         : totalAmount;
 
     setIsProcessing(true);
-    setProcessingLabel('');
+    setProcessingLabel('Inahakikisha intaneti...');
 
     try {
+      // Double-check live internet reachability before creating any sale
+      const hasLiveInternet = await verifyInternetConnection(false);
+      if (!hasLiveInternet) {
+        addToast({
+          type: 'error',
+          title: 'Hakuna Intaneti',
+          description:
+            'Imeshindwa kuunganisha na intaneti. Mauzo mapya hayawezi kufanywa bila intaneti.',
+        });
+        return;
+      }
+
       const customerRecordId = isCustomerDetailsActive ? generateUUID() : '';
       const uploadedEntries = customerRecordId
         ? await uploadCustomerPhotosToR2(customerRecordId)
@@ -1382,7 +1421,9 @@ export const NewSalePOS: React.FC = () => {
             ? `Sale Recorded (${formatSaleDateFull(saleDate)})`
             : 'Sale Completed Successfully',
           description: savedCustomerRecord
-            ? `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na picha ${savedCustomerRecord.imageUrls.length} zimehifadhiwa.`
+            ? savedCustomerRecord.imageUrls.length > 0
+              ? `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na picha ${savedCustomerRecord.imageUrls.length} zimehifadhiwa.`
+              : `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na IMEI zimehifadhiwa.`
             : `Receipt #${result.sale.receiptNumber} generated. Inventory updated.`,
         });
         showReceipt(result.sale);
@@ -1716,7 +1757,7 @@ export const NewSalePOS: React.FC = () => {
                             name: item.product.name,
                           })
                         }
-                        disabled={itemPhotoLimitReached || isCompressingPhoto || isProcessing}
+                        disabled={itemPhotoLimitReached || isLoadingPhoto || isProcessing}
                         title={
                           itemPhotoLimitReached
                             ? `Picha ${MAX_PHOTOS_PER_PRODUCT}/${MAX_PHOTOS_PER_PRODUCT} zimekamilika kwa bidhaa hii`
@@ -1802,12 +1843,15 @@ export const NewSalePOS: React.FC = () => {
                       <div key={photo.id} className="relative shrink-0 group">
                         <button
                           type="button"
-                          onClick={() => setPreviewCustomerPhotoUrl(photo.dataUrl)}
+                          onClick={() => {
+                            const idx = customerPhotos.findIndex(p => p.id === photo.id);
+                            if (idx >= 0) setPreviewPhotoIndex(idx);
+                          }}
                           className="block rounded-lg overflow-hidden border border-emerald-500/40"
-                          title={`Picha ${pIdx + 1} • ${photo.sizeKb} KB`}
+                          title={`Picha ${pIdx + 1} • ${formatPhotoSizeKb(photo.sizeKb)} (Original)`}
                         >
                           <img
-                            src={photo.dataUrl}
+                            src={photo.previewUrl}
                             alt={`${item.product.name} ${pIdx + 1}`}
                             className="w-10 h-10 object-cover"
                           />
@@ -1832,7 +1876,7 @@ export const NewSalePOS: React.FC = () => {
                             name: item.product.name,
                           })
                         }
-                        disabled={isCompressingPhoto || isProcessing}
+                        disabled={isProcessing}
                         className="w-10 h-10 rounded-lg border border-dashed border-slate-700 hover:border-emerald-500/60 bg-slate-900/70 text-slate-400 hover:text-emerald-300 flex items-center justify-center shrink-0 transition"
                         title="Ongeza picha nyingine ya bidhaa hii"
                       >
@@ -1868,13 +1912,15 @@ export const NewSalePOS: React.FC = () => {
         const isCustomerDetailsEnabled = isCustomerDetailsActive;
         const isCustomerNameMissing = isCustomerDetailsEnabled && !customerName.trim();
         const isCustomerPhoneMissing = isCustomerDetailsEnabled && !customerPhone.trim();
-        const isCustomerPhotosMissing = isCustomerDetailsEnabled && customerPhotos.length === 0;
+        const hasImeiEntered = hasAnyCustomerImei();
+        const isCustomerVerificationMissing =
+          isCustomerDetailsEnabled && customerPhotos.length === 0 && !hasImeiEntered;
         const isCustomerDetailsMissing =
-          isCustomerNameMissing || isCustomerPhoneMissing || isCustomerPhotosMissing;
+          isCustomerNameMissing || isCustomerPhoneMissing || isCustomerVerificationMissing;
         const hasCustomerFieldError = Boolean(
           (customerFieldErrors.name && isCustomerNameMissing) ||
             (customerFieldErrors.phone && isCustomerPhoneMissing) ||
-            (customerFieldErrors.photos && isCustomerPhotosMissing)
+            (customerFieldErrors.photos && isCustomerVerificationMissing)
         );
         const hasValidItems =
           cart.length > 0 &&
@@ -1884,7 +1930,7 @@ export const NewSalePOS: React.FC = () => {
               priceNum(i.unitPrice) > 0
           );
         const isCheckoutReady =
-          hasValidItems && !isAssistantMissing && !isCustomerDetailsMissing && !isProcessing;
+          isOnline && hasValidItems && !isAssistantMissing && !isCustomerDetailsMissing && !isProcessing;
         const isTenderBelowTotal =
           paymentMethod === 'CASH' &&
           hasWrittenTender &&
@@ -1979,15 +2025,20 @@ export const NewSalePOS: React.FC = () => {
               </span>
               <span
                 className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
-                  customerPhotos.length > 0
+                  customerPhotos.length > 0 || hasImeiEntered
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : 'bg-slate-950 text-slate-400 border-slate-800'
                 }`}
               >
-                Picha {customerPhotos.length}
-                {cart.length > 0
-                  ? `/${Math.min(MAX_TOTAL_CUSTOMER_PHOTOS, cart.length * MAX_PHOTOS_PER_PRODUCT)}`
-                  : `/${MAX_PHOTOS_PER_PRODUCT}`}
+                {customerVerifyMode === 'IMEI' && customerPhotos.length === 0
+                  ? hasImeiEntered
+                    ? 'IMEI Imewekwa'
+                    : 'IMEI Inahitajika'
+                  : `Picha ${customerPhotos.length}/${
+                      cart.length > 0
+                        ? Math.min(MAX_TOTAL_CUSTOMER_PHOTOS, cart.length * MAX_PHOTOS_PER_PRODUCT)
+                        : MAX_PHOTOS_PER_PRODUCT
+                    }`}
               </span>
             </div>
 
@@ -2064,136 +2115,256 @@ export const NewSalePOS: React.FC = () => {
               </div>
             </div>
 
-            {/* In-App Camera Trigger (supports up to 3 photos per added product without leaving the app) */}
-            <div>
-              {(() => {
-                const maxAllowedForCart = Math.min(
-                  MAX_TOTAL_CUSTOMER_PHOTOS,
-                  Math.max(1, cart.length) * MAX_PHOTOS_PER_PRODUCT
-                );
-                const allSlotsFull = customerPhotos.length >= maxAllowedForCart;
-                return (
-                  <>
-                    <button
-                      id="pos-customer-camera-btn"
-                      type="button"
-                      disabled={allSlotsFull || isCompressingPhoto || isProcessing}
-                      onClick={() => openCameraForProduct()}
-                      className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold border transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
-                        customerFieldErrors.photos && isCustomerPhotosMissing
-                          ? 'bg-rose-950/40 border-rose-500 text-rose-300 ring-2 ring-rose-500/30'
-                          : allSlotsFull
-                            ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                            : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+            {/* Verification Mode Switcher: Piga Picha OR Andika IMEI */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setCustomerVerifyMode('PHOTO')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-semibold transition ${
+                  customerVerifyMode === 'PHOTO'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span>Piga Picha</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomerVerifyMode('IMEI')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md text-[11px] font-semibold transition ${
+                  customerVerifyMode === 'IMEI'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Hash className="w-3.5 h-3.5 shrink-0" />
+                <span>Andika IMEI</span>
+              </button>
+            </div>
+
+            {customerVerifyMode === 'IMEI' ? (
+              <div className="space-y-2">
+                {cart.length <= 1 ? (
+                  <div>
+                    <label
+                      htmlFor="pos-customer-imei-input"
+                      className={`block text-[10px] font-semibold mb-1 ${
+                        customerFieldErrors.photos && isCustomerVerificationMissing
+                          ? 'text-rose-400'
+                          : 'text-slate-400'
                       }`}
                     >
-                      {isCompressingPhoto ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                          <span>Inapunguza ukubwa wa picha...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
-                          <span>
-                            {allSlotsFull
-                              ? `Picha ${customerPhotos.length}/${maxAllowedForCart} Zimekamilika`
-                              : customerPhotos.length === 0
-                                ? `Piga Picha ya Bidhaa (Kamera • hadi ${MAX_PHOTOS_PER_PRODUCT}/bidhaa)`
-                                : `Piga Picha Nyingine (Kamera • ${customerPhotos.length}/${maxAllowedForCart})`}
-                          </span>
-                        </>
-                      )}
-                    </button>
-
-                    {cart.length > 1 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {cart.map(ci => {
-                          const count = getProductPhotos(ci.product.id).length;
-                          const full = count >= MAX_PHOTOS_PER_PRODUCT;
-                          return (
-                            <button
-                              key={ci.product.id}
-                              type="button"
-                              disabled={full || isCompressingPhoto || isProcessing}
-                              onClick={() =>
-                                openCameraForProduct({
-                                  id: ci.product.id,
-                                  name: ci.product.name,
-                                })
-                              }
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold transition max-w-full disabled:opacity-50 ${
-                                count > 0
-                                  ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
-                                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-emerald-500/40'
-                              }`}
-                            >
-                              <Camera className="w-3 h-3 shrink-0 text-emerald-400" />
-                              <span className="truncate max-w-[115px]">{ci.product.name}</span>
-                              <span className="font-mono opacity-80">
-                                ({count}/{MAX_PHOTOS_PER_PRODUCT})
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-
-              {customerFieldErrors.photos && isCustomerPhotosMissing && (
-                <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Piga angalau picha 1 ya bidhaa kabla ya kukamilisha mauzo.</span>
-                </p>
-              )}
-
-              {/* Captured product pictures arranged vertically down */}
-              {customerPhotos.length > 0 && (
-                <div className="mt-2 space-y-1.5">
-                  {customerPhotos.map((photo, index) => (
-                    <div
-                      key={photo.id}
-                      className="flex items-center justify-between gap-2.5 p-1.5 rounded-lg bg-slate-950 border border-slate-800"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPreviewCustomerPhotoUrl(photo.dataUrl)}
-                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-                        title="Bonyeza kuona picha kubwa"
-                      >
-                        <img
-                          src={photo.dataUrl}
-                          alt={photo.productName ? `${photo.productName} - Picha ${index + 1}` : `Picha ya ${index + 1}`}
-                          className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-white truncate">
-                            {photo.productName ? photo.productName : `Picha ya ${index + 1}`}
-                          </div>
-                          <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-                            <span>Picha #{index + 1}</span>
-                            <span>•</span>
-                            <span>{photo.sizeKb} KB</span>
-                            <span className="text-emerald-400 font-semibold">• Imepunguzwa</span>
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCustomerPhoto(photo.id)}
-                        disabled={isProcessing}
-                        aria-label={`Ondoa picha ya ${index + 1}`}
-                        className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition shrink-0 disabled:opacity-40"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      Namba ya IMEI / Serial {cart[0] ? `(${cart[0].product.name})` : ''}{' '}
+                      <span className="text-rose-400">*</span>
+                    </label>
+                    <div className="relative">
+                      <Hash className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={customerImeiInputRef}
+                        id="pos-customer-imei-input"
+                        type="text"
+                        value={cart[0] ? productImeis[cart[0].product.id] ?? customerImei : customerImei}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setCustomerImei(val);
+                          if (cart[0]) {
+                            setProductImeis(prev => ({ ...prev, [cart[0].product.id]: val }));
+                          }
+                          if (customerFieldErrors.photos && val.trim()) {
+                            setCustomerFieldErrors(prev => ({ ...prev, photos: false }));
+                          }
+                        }}
+                        placeholder="Mfano: 356938035643809"
+                        autoComplete="off"
+                        className={`w-full rounded-lg pl-8 pr-2.5 py-2 text-xs text-white font-mono focus:outline-none transition ${
+                          customerFieldErrors.photos && isCustomerVerificationMissing
+                            ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 placeholder-rose-300/70'
+                            : 'bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500'
+                        }`}
+                      />
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold text-slate-400">
+                      Andika IMEI / Serial kwa kila bidhaa:
+                    </div>
+                    {cart.map((ci, idx) => (
+                      <div key={ci.product.id} className="space-y-0.5">
+                        <label className="block text-[10px] font-medium text-slate-300 truncate">
+                          {idx + 1}. {ci.product.name}
+                        </label>
+                        <div className="relative">
+                          <Hash className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            ref={idx === 0 ? customerImeiInputRef : undefined}
+                            type="text"
+                            value={productImeis[ci.product.id] || ''}
+                            onChange={e => {
+                              const val = e.target.value;
+                              setProductImeis(prev => ({ ...prev, [ci.product.id]: val }));
+                              if (customerFieldErrors.photos && val.trim()) {
+                                setCustomerFieldErrors(prev => ({ ...prev, photos: false }));
+                              }
+                            }}
+                            placeholder={`IMEI ya ${ci.product.name}...`}
+                            autoComplete="off"
+                            className={`w-full rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white font-mono focus:outline-none transition ${
+                              customerFieldErrors.photos && isCustomerVerificationMissing
+                                ? 'bg-rose-950/30 border border-rose-500 placeholder-rose-300/70'
+                                : 'bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {customerFieldErrors.photos && isCustomerVerificationMissing && (
+                  <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Andika namba ya IMEI au piga picha kabla ya kukamilisha mauzo.</span>
+                  </p>
+                )}
+              </div>
+            ) : (
+              /* In-App Camera Trigger (uploads exact original image — NO compression) */
+              <div>
+                {(() => {
+                  const maxAllowedForCart = Math.min(
+                    MAX_TOTAL_CUSTOMER_PHOTOS,
+                    Math.max(1, cart.length) * MAX_PHOTOS_PER_PRODUCT
+                  );
+                  const allSlotsFull = customerPhotos.length >= maxAllowedForCart;
+                  return (
+                    <>
+                      <button
+                        id="pos-customer-camera-btn"
+                        type="button"
+                        disabled={allSlotsFull || isLoadingPhoto || isProcessing}
+                        onClick={() => openCameraForProduct()}
+                        className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold border transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
+                          customerFieldErrors.photos && isCustomerVerificationMissing
+                            ? 'bg-rose-950/40 border-rose-500 text-rose-300 ring-2 ring-rose-500/30'
+                            : allSlotsFull
+                              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                              : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        {isLoadingPhoto ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                            <span>Inapakia picha...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>
+                              {allSlotsFull
+                                ? `Picha ${customerPhotos.length}/${maxAllowedForCart} Zimekamilika`
+                                : customerPhotos.length === 0
+                                  ? `Piga Picha ya Bidhaa (Original · hadi ${MAX_PHOTOS_PER_PRODUCT}/bidhaa)`
+                                  : `Piga Picha Nyingine (${customerPhotos.length}/${maxAllowedForCart})`}
+                            </span>
+                          </>
+                        )}
+                      </button>
+
+                      {cart.length > 1 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {cart.map(ci => {
+                            const count = getProductPhotos(ci.product.id).length;
+                            const full = count >= MAX_PHOTOS_PER_PRODUCT;
+                            return (
+                              <button
+                                key={ci.product.id}
+                                type="button"
+                                disabled={full || isLoadingPhoto || isProcessing}
+                                onClick={() =>
+                                  openCameraForProduct({
+                                    id: ci.product.id,
+                                    name: ci.product.name,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold transition max-w-full disabled:opacity-50 ${
+                                  count > 0
+                                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-emerald-500/40'
+                                }`}
+                              >
+                                <Camera className="w-3 h-3 shrink-0 text-emerald-400" />
+                                <span className="truncate max-w-[115px]">{ci.product.name}</span>
+                                <span className="font-mono opacity-80">
+                                  ({count}/{MAX_PHOTOS_PER_PRODUCT})
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {customerFieldErrors.photos && isCustomerVerificationMissing && (
+                  <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Piga picha ya bidhaa au chagua &ldquo;Andika IMEI&rdquo; kabla ya kukamilisha mauzo.</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Captured original product pictures arranged vertically down */}
+            {customerPhotos.length > 0 && (
+              <div className="mt-2 space-y-1.5">
+                {customerPhotos.map((photo, index) => (
+                  <div
+                    key={photo.id}
+                    className="flex items-center justify-between gap-2.5 p-1.5 rounded-lg bg-slate-950 border border-slate-800"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPhotoIndex(index)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                      title="Bonyeza kuona picha kubwa (Full Screen)"
+                    >
+                      <img
+                        src={photo.previewUrl}
+                        alt={
+                          photo.productName
+                            ? `${photo.productName} - Picha ${index + 1}`
+                            : `Picha ya ${index + 1}`
+                        }
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-white truncate">
+                          {photo.productName ? photo.productName : `Picha ya ${index + 1}`}
+                        </div>
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                          <span>Picha #{index + 1}</span>
+                          <span>·</span>
+                          <span className="font-mono">{formatPhotoSizeKb(photo.sizeKb)}</span>
+                          <span className="text-emerald-400 font-semibold">· Original</span>
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomerPhoto(photo.id)}
+                      disabled={isProcessing}
+                      aria-label={`Ondoa picha ya ${index + 1}`}
+                      className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition shrink-0 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -2247,31 +2418,57 @@ export const NewSalePOS: React.FC = () => {
         </div>
         </div>
 
+        {!isOnline && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <WifiOff className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="truncate font-semibold">
+                Hakuna intaneti — Mauzo mapya yamefungwa.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => verifyInternetConnection(true)}
+              disabled={isCheckingConnection}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11px] font-semibold transition disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3 h-3 ${isCheckingConnection ? 'animate-spin' : ''}`} />
+              <span>Jaribu Tena</span>
+            </button>
+          </div>
+        )}
+
         <button
           id="complete-sale-btn"
           onClick={handleCompleteSale}
-          disabled={cart.length === 0 || isProcessing}
+          disabled={!isOnline || cart.length === 0 || isProcessing}
           className={`w-full py-3 rounded-xl font-bold text-sm shadow-xl transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 ${
-            isCheckoutReady
-              ? isBackdatedSale
-                ? 'bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white shadow-amber-600/25'
-                : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white shadow-blue-600/25'
-              : (assistantNameError && isAssistantMissing) || hasCustomerFieldError
-                ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/25'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+            !isOnline
+              ? 'bg-slate-800 text-rose-300 border border-rose-500/40'
+              : isCheckoutReady
+                ? isBackdatedSale
+                  ? 'bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white shadow-amber-600/25'
+                  : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white shadow-blue-600/25'
+                : (assistantNameError && isAssistantMissing) || hasCustomerFieldError
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/25'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
           }`}
         >
-          {isProcessing ? (
+          {!isOnline ? (
+            <WifiOff className="w-5 h-5 text-rose-400" />
+          ) : isProcessing ? (
             <Loader2 className="w-5 h-5 animate-spin" />
           ) : (
             <CheckCircle className="w-5 h-5" />
           )}
           <span>
-            {isProcessing && processingLabel
-              ? processingLabel
-              : isBackdatedSale
-                ? `Kamilisha Mauzo (${formatSaleDateChip(saleDate)} • ${formatCurrency(totalAmount, settings.currencySymbol)})`
-                : `Kamilisha Mauzo (${formatCurrency(totalAmount, settings.currencySymbol)})`}
+            {!isOnline
+              ? 'Hakuna Intaneti — Washa Intaneti Kufanya Mauzo'
+              : isProcessing && processingLabel
+                ? processingLabel
+                : isBackdatedSale
+                  ? `Kamilisha Mauzo (${formatSaleDateChip(saleDate)} • ${formatCurrency(totalAmount, settings.currencySymbol)})`
+                  : `Kamilisha Mauzo (${formatCurrency(totalAmount, settings.currencySymbol)})`}
           </span>
         </button>
       </div>
@@ -2345,8 +2542,14 @@ export const NewSalePOS: React.FC = () => {
             <button
               type="button"
               onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
-              disabled={isParsingVoice}
-              title={isRecording ? 'Stop recording' : 'Speak the sale'}
+              disabled={isParsingVoice || (!isRecording && !isOnline)}
+              title={
+                !isOnline
+                  ? 'Hakuna intaneti — washa intaneti ili kuuza'
+                  : isRecording
+                    ? 'Stop recording'
+                    : 'Speak the sale'
+              }
               className={`p-2 rounded-xl border transition active:scale-95 disabled:opacity-50 shrink-0 ${
                 isRecording
                   ? 'bg-blue-500 border-blue-300 text-white animate-pulse ring-2 ring-blue-400/50 shadow-lg shadow-blue-500/30'
@@ -2383,6 +2586,30 @@ export const NewSalePOS: React.FC = () => {
               />
             </form>
           </div>
+
+          {/* Offline Sales Lock Banner */}
+          {!isOnline && (
+            <div
+              id="pos-offline-lock-banner"
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs animate-in fade-in"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <WifiOff className="w-4 h-4 text-rose-400 shrink-0" />
+                <span className="truncate">
+                  <strong className="text-rose-100">Hakuna Intaneti:</strong> Mauzo mapya yamefungwa. Washa intaneti (Data/Wi-Fi) ili kuuza.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => verifyInternetConnection(true)}
+                disabled={isCheckingConnection}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11px] font-semibold transition disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 ${isCheckingConnection ? 'animate-spin' : ''}`} />
+                <span>{isCheckingConnection ? 'Inakagua...' : 'Angalia Tena'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Backdated Sale Notice Banner */}
           {isBackdatedSale && (
@@ -2657,9 +2884,19 @@ export const NewSalePOS: React.FC = () => {
           result={voiceDraft}
           defaultPaymentMethod={paymentMethod}
           currencySymbol={settings.currencySymbol}
+          isOnline={isOnline}
           onCancel={() => setVoiceDraft(null)}
           onConfirm={async payload => {
             if (!currentUser) return;
+            if (!CloudflareApi.isOnline() || !isOnline) {
+              setIsOnline(false);
+              addToast({
+                type: 'error',
+                title: 'Hakuna Intaneti',
+                description: 'Huwezi kukamilisha mauzo mapya bila intaneti. Washa intaneti kwanza.',
+              });
+              return;
+            }
             if (Boolean(settings.enableSalesAssistant) && !assistantName.trim()) {
               addDraftToCart(payload.items);
               setPaymentMethod(payload.paymentMethod as PaymentMethod);
@@ -2680,7 +2917,9 @@ export const NewSalePOS: React.FC = () => {
 
             if (
               isCustomerDetailsActive &&
-              (!customerName.trim() || !customerPhone.trim() || customerPhotos.length === 0)
+              (!customerName.trim() ||
+                !customerPhone.trim() ||
+                (customerPhotos.length === 0 && !hasAnyCustomerImei()))
             ) {
               addDraftToCart(payload.items);
               setPaymentMethod(payload.paymentMethod as PaymentMethod);
@@ -2693,9 +2932,19 @@ export const NewSalePOS: React.FC = () => {
             }
 
             setIsProcessing(true);
-            setProcessingLabel('');
+            setProcessingLabel('Inahakikisha intaneti...');
 
             try {
+              const hasLiveInternet = await verifyInternetConnection(false);
+              if (!hasLiveInternet) {
+                addToast({
+                  type: 'error',
+                  title: 'Hakuna Intaneti',
+                  description:
+                    'Imeshindwa kuunganisha na intaneti. Mauzo mapya hayawezi kufanywa bila intaneti.',
+                });
+                return;
+              }
               const customerRecordId = isCustomerDetailsActive ? generateUUID() : '';
               const uploadedEntries = customerRecordId
                 ? await uploadCustomerPhotosToR2(customerRecordId)
@@ -2778,31 +3027,18 @@ export const NewSalePOS: React.FC = () => {
         }}
       />
 
-      {/* Full-screen Customer Photo Preview Modal */}
-      {previewCustomerPhotoUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewCustomerPhotoUrl(null)}
-        >
-          <div
-            className="relative max-w-lg w-full bg-slate-900 border border-slate-700 rounded-2xl overflow-hidden shadow-2xl"
-            onClick={e => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setPreviewCustomerPhotoUrl(null)}
-              aria-label="Funga picha"
-              className="absolute top-3 right-3 z-10 p-2 rounded-full bg-slate-950/80 text-white hover:bg-slate-800 transition"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <img
-              src={previewCustomerPhotoUrl}
-              alt="Picha ya bidhaa ya mteja"
-              className="w-full max-h-[75vh] object-contain bg-black"
-            />
-          </div>
-        </div>
+      {/* Full-screen Zoomable Customer Photo Preview */}
+      {previewPhotoIndex !== null && customerPhotos.length > 0 && (
+        <FullScreenImageLightbox
+          images={customerPhotos.map((p, idx) => ({
+            url: p.previewUrl,
+            caption: p.productName
+              ? `${p.productName} · Picha #${idx + 1} (${formatPhotoSizeKb(p.sizeKb)} Original)`
+              : `Picha ya Bidhaa #${idx + 1} (${formatPhotoSizeKb(p.sizeKb)} Original)`,
+          }))}
+          initialIndex={previewPhotoIndex}
+          onClose={() => setPreviewPhotoIndex(null)}
+        />
       )}
     </div>
   );

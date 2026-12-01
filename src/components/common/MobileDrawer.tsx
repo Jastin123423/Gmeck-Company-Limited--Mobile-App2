@@ -341,6 +341,15 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
       ],
     },
     {
+      id: 'invoices',
+      label: 'Invoices',
+      subtitle: 'Create & Manage Invoices',
+      icon: FileText,
+      iconColor: 'text-sky-400',
+      iconBg: 'bg-sky-500/15',
+      category: 'core',
+    },
+    {
       id: 'stores',
       label: 'Stores & Transfer',
       icon: Car,

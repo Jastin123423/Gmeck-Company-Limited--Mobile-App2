@@ -35,6 +35,7 @@ import { AdminReports } from './components/admin/AdminReports';
 import { AdminStores } from './components/admin/AdminStores';
 import { AdminDataManagement } from './components/admin/AdminDataManagement';
 import { AdminCustomers } from './components/admin/AdminCustomers';
+import { AdminInvoices } from './components/admin/AdminInvoices';
 import { AdminSettings } from './components/admin/AdminSettings';
 
 const MainLayout: React.FC = () => {
@@ -117,6 +118,8 @@ const MainLayout: React.FC = () => {
           return shopAdmin ? <AdminDataManagement /> : <SellerDashboard />;
         case 'customers':
           return shopAdmin ? <AdminCustomers /> : <NewSalePOS />;
+        case 'invoices':
+          return shopAdmin ? <AdminInvoices /> : <NewSalePOS />;
         case 'sellers':
           // Only if seller has canManageSellers permission
           if (permissions.canManageSellers) {
@@ -162,6 +165,8 @@ const MainLayout: React.FC = () => {
         return <AdminDataManagement />;
       case 'customers':
         return <AdminCustomers />;
+      case 'invoices':
+        return <AdminInvoices />;
       case 'settings':
         return <AdminSettings />;
       default:

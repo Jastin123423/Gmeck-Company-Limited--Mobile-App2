@@ -92,13 +92,29 @@ export class CloudflareApi {
   // ==========================================
   // HEALTH CHECK
   // ==========================================
-  public static async checkConnection(): Promise<boolean> {
+  public static async checkConnection(timeoutMs: number = 4500): Promise<boolean> {
     if (!this.isOnline()) return false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
     try {
-      await this.request('/health');
-      return true;
+      const response = await fetch(`${this.config.baseUrl}/api/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'X-Device-ID': this.getDeviceId(),
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        },
+        signal: controller?.signal,
+      });
+      return response.ok;
     } catch {
       return false;
+    } finally {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
     }
   }
 

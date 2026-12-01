@@ -115,6 +115,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu }) 
     'sellers',
     'purchases',
     'expenses',
+    'invoices',
+    'customers',
     'reports',
     'debts',
     'notifications',

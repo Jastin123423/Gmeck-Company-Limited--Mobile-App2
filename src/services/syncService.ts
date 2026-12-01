@@ -1171,6 +1171,7 @@ export class SyncService {
           customerName: cr.customer_name || cr.customerName || '',
           phoneNumber: cr.phone_number || cr.phoneNumber || '',
           imageUrls: parsedUrls.filter((u): u is string => typeof u === 'string').slice(0, 24),
+          imei: typeof cr.imei === 'string' && cr.imei.trim() ? cr.imei.trim() : undefined,
           saleId: cr.sale_id || cr.saleId || undefined,
           receiptNumber: cr.receipt_number || cr.receiptNumber || undefined,
           shopId: cr.shop_id || cr.shopId || undefined,
