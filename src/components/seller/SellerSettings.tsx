@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Palette, KeyRound, Check, Lock, ShieldCheck, User, Camera, Upload, UserCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { SellerService } from '../../services/sellerService';
@@ -13,7 +13,16 @@ import {
 } from '../../utils/permissions';
 
 export const SellerSettings: React.FC = () => {
-  const { currentUser, dbState, addToast, sellerColor, refreshUser, updateSettings } = useApp();
+  const {
+    currentUser,
+    dbState,
+    addToast,
+    sellerColor,
+    refreshUser,
+    updateSettings,
+    refreshSettingsFromCloud,
+    currentShop,
+  } = useApp();
 
   // Password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -27,6 +36,11 @@ export const SellerSettings: React.FC = () => {
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    refreshSettingsFromCloud();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   if (!currentUser) return null;
 
   const shopAdmin = isShopAdmin(currentUser);
@@ -34,6 +48,7 @@ export const SellerSettings: React.FC = () => {
     new Set([
       ...getShopAdminShopIds(currentUser),
       ...(shopAdmin ? currentUser.assignedShopIds || [] : []),
+      ...(shopAdmin && currentShop?.id ? [currentShop.id] : []),
     ])
   ).filter(Boolean);
   const managedShops = (dbState.shops || []).filter(s => managedShopIds.includes(s.id));

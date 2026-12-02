@@ -265,6 +265,7 @@ export const NewSalePOS: React.FC = () => {
     currentShop?.id ||
     (selectedShopId !== 'ALL' ? selectedShopId : '') ||
     availableShops[0]?.id ||
+    currentUser?.assignedShopIds?.[0] ||
     dbState.shops[0]?.id ||
     '';
 
@@ -275,7 +276,7 @@ export const NewSalePOS: React.FC = () => {
     refreshSettingsFromCloud();
     const timer = window.setInterval(() => {
       refreshSettingsFromCloud();
-    }, 60000);
+    }, 15000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetShopId]);

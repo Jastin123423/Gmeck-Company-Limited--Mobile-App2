@@ -393,61 +393,95 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const applyCloudSettingsRow = (cloudSettings: any): boolean => {
+    if (!cloudSettings || typeof cloudSettings !== 'object') return false;
+
+    const localSettings = db.getSettings();
+    const merged: any = { ...localSettings };
+    let changed = false;
+
+    const rawAssistant =
+      cloudSettings.enable_sales_assistant !== undefined
+        ? cloudSettings.enable_sales_assistant
+        : cloudSettings.enableSalesAssistant;
+    if (rawAssistant !== undefined) {
+      const nextVal = !!rawAssistant;
+      if (Boolean(localSettings.enableSalesAssistant) !== nextVal) {
+        merged.enableSalesAssistant = nextVal;
+        changed = true;
+      }
+    }
+
+    const rawCustomerDetails =
+      cloudSettings.enable_customer_details !== undefined
+        ? cloudSettings.enable_customer_details
+        : cloudSettings.enableCustomerDetails;
+    if (rawCustomerDetails !== undefined) {
+      const nextVal = !!rawCustomerDetails;
+      if (Boolean(localSettings.enableCustomerDetails) !== nextVal) {
+        merged.enableCustomerDetails = nextVal;
+        changed = true;
+      }
+    }
+
+    const rawShopMap =
+      cloudSettings.customer_details_by_shop !== undefined
+        ? cloudSettings.customer_details_by_shop
+        : cloudSettings.customerDetailsByShop;
+    if (rawShopMap !== undefined) {
+      try {
+        const parsed = typeof rawShopMap === 'string' ? JSON.parse(rawShopMap) : rawShopMap;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const cleanMap: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k && typeof v === 'boolean') cleanMap[k] = v;
+            else if (k && (v === 1 || v === 0)) cleanMap[k] = v === 1;
+          }
+          if (JSON.stringify(localSettings.customerDetailsByShop || {}) !== JSON.stringify(cleanMap)) {
+            merged.customerDetailsByShop = cleanMap;
+            changed = true;
+          }
+        }
+      } catch {
+        // ignore malformed map
+      }
+    }
+
+    if (changed) {
+      db.saveSettings(merged);
+      setDbState({ ...db.getState() });
+    }
+    return changed;
+  };
+
   /**
-   * LIGHTWEIGHT SETTINGS REFRESH (1 single D1 row read)
+   * LIGHTWEIGHT SETTINGS REFRESH (1 single D1 row read, with pullSync fallback)
    * Ensures sellers under a shop immediately pick up Shop Admin toggles (e.g. Taarifa za Mteja)
    * without waiting for the 15-minute full pull interval.
    */
   const refreshSettingsFromCloud = async () => {
     try {
       if (!CloudflareApi.isOnline()) return;
-      const res = await CloudflareApi.getSettings();
-      const cloudSettings = res?.settings || res;
-      if (!cloudSettings || typeof cloudSettings !== 'object') return;
-
-      const localSettings = db.getSettings();
-      const merged: any = { ...localSettings };
-      let changed = false;
-
-      if (cloudSettings.enable_sales_assistant !== undefined) {
-        const nextVal = !!cloudSettings.enable_sales_assistant;
-        if (Boolean(localSettings.enableSalesAssistant) !== nextVal) {
-          merged.enableSalesAssistant = nextVal;
-          changed = true;
-        }
+      let cloudSettings: any = null;
+      try {
+        const res = await CloudflareApi.getSettings();
+        cloudSettings = res?.settings || (res && typeof res === 'object' && !('success' in res) ? res : null);
+      } catch {
+        cloudSettings = null;
       }
-      if (cloudSettings.enable_customer_details !== undefined) {
-        const nextVal = !!cloudSettings.enable_customer_details;
-        if (Boolean(localSettings.enableCustomerDetails) !== nextVal) {
-          merged.enableCustomerDetails = nextVal;
-          changed = true;
-        }
-      }
-      if (cloudSettings.customer_details_by_shop !== undefined) {
+
+      if (!cloudSettings) {
+        // Fallback to sync/pull if /api/settings is unavailable or returned empty
         try {
-          const parsed =
-            typeof cloudSettings.customer_details_by_shop === 'string'
-              ? JSON.parse(cloudSettings.customer_details_by_shop)
-              : cloudSettings.customer_details_by_shop;
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const cleanMap: Record<string, boolean> = {};
-            for (const [k, v] of Object.entries(parsed)) {
-              if (k && typeof v === 'boolean') cleanMap[k] = v;
-              else if (k && (v === 1 || v === 0)) cleanMap[k] = v === 1;
-            }
-            if (JSON.stringify(localSettings.customerDetailsByShop || {}) !== JSON.stringify(cleanMap)) {
-              merged.customerDetailsByShop = cleanMap;
-              changed = true;
-            }
-          }
+          const pullRes = await CloudflareApi.pullSync(new Date().toISOString());
+          cloudSettings = pullRes?.data?.settings || null;
         } catch {
-          // ignore malformed map
+          cloudSettings = null;
         }
       }
 
-      if (changed) {
-        db.saveSettings(merged);
-        setDbState({ ...db.getState() });
+      if (cloudSettings) {
+        applyCloudSettingsRow(cloudSettings);
       }
     } catch {
       // Offline or transient error — keep current local settings
@@ -514,7 +548,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser]);
 
-  // 3. Pull cloud data every 15 minutes + instant lightweight settings sync on login & app resume
+  // 3. Pull cloud data every 15 minutes + fast lightweight settings sync on login, focus, resume & every 15s
   useEffect(() => {
     if (currentUser) {
       pullCloudData(false);
@@ -526,13 +560,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshSettingsFromCloud();
       }
     };
+    const handleFocus = () => {
+      if (currentUser) {
+        refreshSettingsFromCloud();
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
 
-    // Pull every 15 minutes
+    // Lightweight 1-row settings poll so Shop Admin toggles apply to all sellers quickly
+    const settingsInterval = currentUser
+      ? setInterval(() => refreshSettingsFromCloud(), 15000)
+      : null;
+
+    // Pull full delta every 15 minutes
     const interval = setInterval(() => pullCloudData(false), PULL_INTERVAL);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      if (settingsInterval) clearInterval(settingsInterval);
       clearInterval(interval);
     };
   }, [currentUser]);
@@ -636,7 +683,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       description: `Logged in as ${freshUser.role}`,
     });
 
-    // Push any pending items and pull latest data after login
+    // Push any pending items and pull latest settings/data right after login
+    refreshSettingsFromCloud();
     setTimeout(() => {
       pushPendingItems();
       pullCloudData(false);
@@ -709,15 +757,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateSettings = (newSettings: any) => {
     const currentSettings = db.getSettings();
     const { customerDetailsByShopPatch, ...restSettings } = newSettings || {};
-    const mergedShopMap =
-      customerDetailsByShopPatch && typeof customerDetailsByShopPatch === 'object'
-        ? {
-            ...(currentSettings.customerDetailsByShop || {}),
-            ...customerDetailsByShopPatch,
-          }
-        : restSettings.customerDetailsByShop !== undefined
-          ? restSettings.customerDetailsByShop
-          : currentSettings.customerDetailsByShop;
+    const hasShopPatch =
+      Boolean(customerDetailsByShopPatch) && typeof customerDetailsByShopPatch === 'object';
+    const hasExplicitShopMap = restSettings.customerDetailsByShop !== undefined;
+
+    const mergedShopMap = hasShopPatch
+      ? {
+          ...(currentSettings.customerDetailsByShop || {}),
+          ...customerDetailsByShopPatch,
+        }
+      : hasExplicitShopMap
+        ? restSettings.customerDetailsByShop
+        : currentSettings.customerDetailsByShop;
 
     const updatedSettings = {
       ...currentSettings,
@@ -726,32 +777,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     db.saveSettings(updatedSettings);
 
-    const syncPayload = customerDetailsByShopPatch
-      ? { ...updatedSettings, customerDetailsByShopPatch }
-      : updatedSettings;
-
-    // Immediately persist to D1 /api/settings when online so all sellers see changes right away
-    if (CloudflareApi.isOnline()) {
-      CloudflareApi.updateSettings(syncPayload).catch(() => {
-        // Fallback handled by sync queue below
-      });
-    }
-
-    db.enqueueSync({
-      id: generateUUID(),
-      operation: 'UPDATE_SETTINGS',
-      entityType: 'SETTINGS',
-      entityId: 'global',
-      payload: syncPayload,
-      status: 'PENDING',
-      createdAt: new Date().toISOString(),
-    });
+    // Never send a stale customerDetailsByShop map when caller didn't change per-shop flags
+    const { customerDetailsByShop: _omitStaleMap, ...baseSyncSettings } = updatedSettings;
+    const syncPayload: any = {
+      ...baseSyncSettings,
+      ...(hasShopPatch ? { customerDetailsByShopPatch } : {}),
+      ...(hasExplicitShopMap && !hasShopPatch
+        ? { customerDetailsByShop: restSettings.customerDetailsByShop }
+        : {}),
+    };
 
     setDbState(db.getState());
     setSyncStatus(SyncService.getSyncStatus());
 
-    // Push immediately
-    pushPendingItems();
+    const enqueueFallback = () => {
+      db.enqueueSync({
+        id: generateUUID(),
+        operation: 'UPDATE_SETTINGS',
+        entityType: 'SETTINGS',
+        entityId: 'global',
+        payload: syncPayload,
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+      });
+      setDbState(db.getState());
+      setSyncStatus(SyncService.getSyncStatus());
+      pushPendingItems();
+    };
+
+    // Persist immediately via PUT /api/settings when online (avoids concurrent race with pushSync);
+    // only fall back to UPDATE_SETTINGS sync queue if offline, PUT fails, or response omits customer_details_by_shop.
+    if (CloudflareApi.isOnline()) {
+      CloudflareApi.updateSettings(syncPayload)
+        .then((res: any) => {
+          const canonical = res?.settings;
+          if (canonical && typeof canonical === 'object') {
+            applyCloudSettingsRow(canonical);
+            if (
+              hasShopPatch &&
+              canonical.customer_details_by_shop === undefined &&
+              canonical.customerDetailsByShop === undefined
+            ) {
+              enqueueFallback();
+            }
+          } else if (hasShopPatch) {
+            enqueueFallback();
+          }
+        })
+        .catch(() => {
+          enqueueFallback();
+        });
+    } else {
+      enqueueFallback();
+    }
   };
 
   const sellerColor = useMemo(() => {

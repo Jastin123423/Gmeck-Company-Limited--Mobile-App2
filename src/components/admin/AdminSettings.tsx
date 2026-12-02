@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Sliders,
   Store,
@@ -23,7 +23,19 @@ import { formatDateTime } from '../../utils/formatters';
 import { isCustomerDetailsEnabledForShop } from '../../utils/permissions';
 
 export const AdminSettings: React.FC = () => {
-  const { currentUser, dbState, addToast, updateSettings, refreshUser } = useApp();
+  const {
+    currentUser,
+    dbState,
+    addToast,
+    updateSettings,
+    refreshSettingsFromCloud,
+    refreshUser,
+  } = useApp();
+
+  useEffect(() => {
+    refreshSettingsFromCloud();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Settings Form
   const [businessName, setBusinessName] = useState(dbState.settings.businessName);
