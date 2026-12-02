@@ -210,12 +210,23 @@ export async function onRequestGet(context: any) {
     }
 
     // ═══════════════════════════════════════════════════════
-    // EXPENSES
+    // EXPENSES (include updated_at so edits from PC/Mobile re-sync)
     // ═══════════════════════════════════════════════════════
-    const expensesResult = await env.DB.prepare(
-      'SELECT * FROM expenses WHERE created_at > ?'
-    ).bind(since).all();
-    state.expenses = expensesResult.results;
+    try {
+      const expensesResult = hasSince
+        ? await env.DB.prepare(
+            "SELECT * FROM expenses WHERE updated_at > ? OR created_at > ? OR updated_at IS NULL OR updated_at = ''"
+          )
+            .bind(since, since)
+            .all()
+        : await env.DB.prepare('SELECT * FROM expenses ORDER BY created_at DESC').all();
+      state.expenses = expensesResult.results || [];
+    } catch {
+      const expensesResult = await env.DB.prepare(
+        'SELECT * FROM expenses WHERE created_at > ?'
+      ).bind(since).all();
+      state.expenses = expensesResult.results || [];
+    }
 
     // ═══════════════════════════════════════════════════════
     // INVENTORY MOVEMENTS
@@ -290,6 +301,24 @@ export async function onRequestGet(context: any) {
       state.customerRecords = customerRecordsResult.results || [];
     } catch {
       state.customerRecords = [];
+    }
+
+    // ═══════════════════════════════════════════════════════
+    // PRODUCT AUDIT LOGS (Windows PC + Mobile shared audit trail)
+    // ═══════════════════════════════════════════════════════
+    try {
+      const auditLogsResult = hasSince
+        ? await env.DB.prepare(
+            'SELECT * FROM product_audit_logs WHERE created_at > ? ORDER BY created_at DESC'
+          )
+            .bind(since)
+            .all()
+        : await env.DB.prepare(
+            'SELECT * FROM product_audit_logs ORDER BY created_at DESC LIMIT 500'
+          ).all();
+      state.productAuditLogs = auditLogsResult.results || [];
+    } catch {
+      state.productAuditLogs = [];
     }
 
     // ═══════════════════════════════════════════════════════
