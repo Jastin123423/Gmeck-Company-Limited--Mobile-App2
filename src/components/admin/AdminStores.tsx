@@ -4298,8 +4298,10 @@ export const AdminStores: React.FC = () => {
                             <button
                               type="button"
                               title="Edit"
+                              aria-hidden="true"
+                              tabIndex={-1}
                               onClick={() => openEditTransferForm(t)}
-                              className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 transition"
+                              className="hidden p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 transition"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -4367,7 +4369,7 @@ export const AdminStores: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-5 gap-1.5 pt-1">
+                    <div className="grid grid-cols-4 gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => {
@@ -4412,8 +4414,10 @@ export const AdminStores: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        aria-hidden="true"
+                        tabIndex={-1}
                         onClick={() => openEditTransferForm(t)}
-                        className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold"
+                        className="hidden items-center justify-center gap-1 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         <span>Edit</span>
@@ -4549,8 +4553,10 @@ export const AdminStores: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-hidden="true"
+                tabIndex={-1}
                 onClick={() => openEditTransferForm(viewingTransfer)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition"
+                className="hidden items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition"
               >
                 <Edit3 className="w-4 h-4" />
                 <span>Edit</span>

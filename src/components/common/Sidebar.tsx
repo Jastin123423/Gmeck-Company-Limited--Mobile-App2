@@ -40,6 +40,11 @@ import {
   isPlatformAdmin,
   isShopAdmin,
 } from '../../utils/permissions';
+import {
+  loadPurchaseDrafts,
+  subscribePurchaseDrafts,
+  type PurchaseDraft,
+} from '../../utils/purchaseDrafts';
 
 interface NavChildItem {
   id: string;
@@ -111,6 +116,16 @@ export const Sidebar: React.FC = () => {
     }
   }, [activeTab]);
 
+  const [purchaseDrafts, setPurchaseDrafts] = useState<PurchaseDraft[]>(() =>
+    loadPurchaseDrafts()
+  );
+
+  useEffect(() => {
+    return subscribePurchaseDrafts(() => {
+      setPurchaseDrafts(loadPurchaseDrafts());
+    });
+  }, []);
+
   const isPlatformAdm = isPlatformAdmin(currentUser);
   const isShopAdm = isShopAdmin(currentUser);
   const showAdminMenu = isPlatformAdm || isShopAdm;
@@ -163,6 +178,14 @@ export const Sidebar: React.FC = () => {
   ).length;
   const accessibleReturnsCount = (dbState.purchaseReturns || []).filter(
     r => !scopedShopIds || scopedShopIds.length === 0 || scopedShopIds.includes(r.shopId)
+  ).length;
+  const accessibleDraftsCount = purchaseDrafts.filter(
+    d =>
+      !scopedShopIds ||
+      scopedShopIds.length === 0 ||
+      !d.shopId ||
+      scopedShopIds.includes(d.shopId) ||
+      (currentUser?.id && d.createdByUserId === currentUser.id)
   ).length;
 
   const sellerNav: NavItem[] = [
@@ -248,6 +271,13 @@ export const Sidebar: React.FC = () => {
           label: 'Add Purchase',
           icon: Plus,
           iconColor: 'text-emerald-400',
+        },
+        {
+          id: 'drafts',
+          label: 'Drafts',
+          icon: FileText,
+          iconColor: 'text-amber-400',
+          badge: accessibleDraftsCount || undefined,
         },
         {
           id: 'list',
@@ -653,7 +683,7 @@ export const Sidebar: React.FC = () => {
                                   );
                                 } else if (item.id === 'purchases') {
                                   openPurchasesSubTab(
-                                    child.id as 'add' | 'list' | 'returns' | 'suppliers'
+                                    child.id as 'add' | 'drafts' | 'list' | 'returns' | 'suppliers'
                                   );
                                 } else if (item.id === 'expenses') {
                                   openExpensesSubTab(child.id as 'add' | 'list');

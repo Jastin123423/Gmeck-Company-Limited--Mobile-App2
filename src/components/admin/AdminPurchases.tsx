@@ -24,6 +24,11 @@ import {
   PackagePlus,
   UserPlus,
   Truck,
+  Bookmark,
+  FileText,
+  Send,
+  AlertTriangle,
+  Clock,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PurchaseIcon } from '../common/PurchaseIcon';
@@ -43,6 +48,13 @@ import {
   isPlatformAdmin,
   isShopAdmin,
 } from '../../utils/permissions';
+import {
+  loadPurchaseDrafts,
+  upsertPurchaseDraft,
+  deletePurchaseDraft,
+  subscribePurchaseDrafts,
+  type PurchaseDraft,
+} from '../../utils/purchaseDrafts';
 
 const PAGE_SIZE = 15;
 const SAVED_SUPPLIERS_KEY = 'omnibiz_saved_suppliers_v1';
@@ -509,6 +521,13 @@ export const AdminPurchases: React.FC = () => {
   const [supplierListSearch, setSupplierListSearch] = useState('');
   const [supplierListShopFilter, setSupplierListShopFilter] = useState('ALL');
 
+  // Local-only Purchase Drafts state (saved only in localStorage, never sent to database)
+  const [purchaseDrafts, setPurchaseDrafts] = useState<PurchaseDraft[]>(() => loadPurchaseDrafts());
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [deletingDraft, setDeletingDraft] = useState<PurchaseDraft | null>(null);
+  const [draftSearchQuery, setDraftSearchQuery] = useState('');
+  const skipNextInitRef = useRef(false);
+
   if (!currentUser) return null;
 
   const canRecordPurchase = true;
@@ -807,6 +826,7 @@ export const AdminPurchases: React.FC = () => {
     setNotes('');
     setIsEditMode(false);
     setEditingPurchase(null);
+    setEditingDraftId(null);
 
     setItems([]);
     setPurchaseProductSearch('');
@@ -816,10 +836,57 @@ export const AdminPurchases: React.FC = () => {
     setFormError('');
   };
 
+  // Keep local purchase drafts synced across tabs/components
+  useEffect(() => {
+    return subscribePurchaseDrafts(() => {
+      setPurchaseDrafts(loadPurchaseDrafts());
+    });
+  }, []);
+
+  const accessibleDrafts = useMemo(() => {
+    return purchaseDrafts.filter(
+      d =>
+        platformAdmin ||
+        !d.shopId ||
+        visibleShopIdSet.has(d.shopId) ||
+        (currentUser?.id && d.createdByUserId === currentUser.id)
+    );
+  }, [purchaseDrafts, platformAdmin, visibleShopIdSet, currentUser?.id]);
+
+  const filteredDrafts = useMemo(() => {
+    const q = draftSearchQuery.trim().toLowerCase();
+    if (!q) return accessibleDrafts;
+    return accessibleDrafts.filter(d => {
+      const hay = [
+        d.supplierName,
+        d.supplierPhone,
+        d.invoiceNumber,
+        d.notes,
+        d.shopName,
+        d.storeName,
+        d.purchaseDate,
+        ...d.items.map(it => {
+          const live = (dbState.products || []).find(p => p.id === it.productId);
+          return `${it.productName || live?.name || ''} ${it.productSku || live?.sku || ''} ${it.productVariation || live?.variation || ''}`;
+        }),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [accessibleDrafts, draftSearchQuery, dbState.products]);
+
   // Initialize fresh Add Purchase form whenever user selects "Add Purchase" from menu
   useEffect(() => {
     if (purchasesSubTab === 'add' && !isEditMode) {
-      initNewPurchaseForm();
+      if (skipNextInitRef.current) {
+        skipNextInitRef.current = false;
+        return;
+      }
+      if (!editingDraftId) {
+        initNewPurchaseForm();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [purchasesSubTab, purchasesNavTick]);
@@ -830,17 +897,56 @@ export const AdminPurchases: React.FC = () => {
     if (prevNavTickRef.current !== purchasesNavTick) {
       prevNavTickRef.current = purchasesNavTick;
       if (purchasesSubTab === 'add') {
+        skipNextInitRef.current = false;
         initNewPurchaseForm();
       } else {
         setEditingPurchase(null);
         setIsEditMode(false);
+        setEditingDraftId(null);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [purchasesNavTick, purchasesSubTab]);
 
   const openNewPurchasePage = () => {
+    skipNextInitRef.current = false;
     initNewPurchaseForm();
+    setPurchasesSubTab('add');
+  };
+
+  const openDraftForEditing = (draft: PurchaseDraft, initialError: string = '') => {
+    skipNextInitRef.current = true;
+    setEditingPurchase(null);
+    setIsEditMode(false);
+    setEditingDraftId(draft.id);
+    setPurchaseShopId(
+      draft.shopId ||
+        (currentShop?.id && visibleShopIdSet.has(currentShop.id) ? currentShop.id : '') ||
+        availableShops[0]?.id ||
+        ''
+    );
+    setBusinessLocationKey(draft.businessLocationKey || '');
+    setDestinationType(draft.destinationType === 'STORE' ? 'STORE' : 'SHOP_FLOOR');
+    setPurchaseStoreId(draft.destinationType === 'STORE' ? draft.storeId || '' : '');
+    setPurchaseDate(draft.purchaseDate || toLocalYMD(new Date()));
+    setSupplierName(draft.supplierName || '');
+    setSupplierPhone(draft.supplierPhone || '');
+    setInvoiceNumber(draft.invoiceNumber || '');
+    setPaymentStatus(draft.paymentStatus || 'PAID');
+    setNotes(draft.notes || '');
+    setItems(
+      (draft.items || []).map(it => ({
+        productId: it.productId,
+        quantity: it.quantity ?? '1',
+        unitCost: it.unitCost ?? '',
+        sellingPrice: it.sellingPrice ?? '',
+      }))
+    );
+    setPurchaseProductSearch('');
+    setPurchaseSearchLimit(PAGE_SIZE);
+    setVendorSearchQuery('');
+    setIsVendorSearchOpen(false);
+    setFormError(initialError);
     setPurchasesSubTab('add');
   };
 
@@ -1331,6 +1437,7 @@ export const AdminPurchases: React.FC = () => {
   };
 
   const openEditPurchase = (purchase: Purchase) => {
+    setEditingDraftId(null);
     setEditingPurchase(purchase);
     setIsEditMode(true);
     setPurchaseShopId(purchase.shopId);
@@ -1427,6 +1534,7 @@ export const AdminPurchases: React.FC = () => {
   };
 
   const removeItemRow = (idx: number) => {
+    if (isEditMode || editingPurchase) return;
     setItems(prev => prev.filter((_, i) => i !== idx));
   };
 
@@ -1958,10 +2066,20 @@ export const AdminPurchases: React.FC = () => {
       );
 
       if (res.success) {
+        const wasDraftId = editingDraftId;
+        if (wasDraftId) {
+          const nextDrafts = deletePurchaseDraft(wasDraftId);
+          setPurchaseDrafts(nextDrafts);
+          setEditingDraftId(null);
+        }
         const isPast = effectiveDate < toLocalYMD(new Date());
         addToast({
           type: 'success',
-          title: isPast ? `Past Purchase Recorded (${effectiveDate})` : 'Purchase Recorded & Stock Ingested',
+          title: wasDraftId
+            ? 'Draft Published & Stock Added'
+            : isPast
+              ? `Past Purchase Recorded (${effectiveDate})`
+              : 'Purchase Recorded & Stock Ingested',
           description:
             destinationType === 'STORE'
               ? `Order from ${finalSupplierName} recorded for ${effectiveDate} and added to Store warehouse stock.`
@@ -1974,11 +2092,226 @@ export const AdminPurchases: React.FC = () => {
     }
   };
 
+  // Save current Add Purchase form ONLY to browser localStorage (never sent to database)
+  const handleSaveDraft = () => {
+    if (editingPurchase || isEditMode) return;
+    setFormError('');
+
+    const hasContent =
+      items.length > 0 ||
+      supplierName.trim().length > 0 ||
+      invoiceNumber.trim().length > 0 ||
+      notes.trim().length > 0;
+
+    if (!hasContent) {
+      setFormError(
+        'Add at least one product or enter supplier/invoice details before saving a draft.'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingDraft = editingDraftId
+      ? purchaseDrafts.find(d => d.id === editingDraftId)
+      : undefined;
+    const resolvedShopId = purchaseShopId || availableShops[0]?.id || '';
+    const resolvedShop = (dbState.shops || []).find(s => s.id === resolvedShopId);
+    const resolvedStore =
+      destinationType === 'STORE' && purchaseStoreId
+        ? (dbState.stores || []).find(st => st.id === purchaseStoreId)
+        : undefined;
+
+    const draft: PurchaseDraft = {
+      id: existingDraft?.id || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      shopId: resolvedShopId,
+      shopName: resolvedShop?.name || existingDraft?.shopName,
+      businessLocationKey,
+      destinationType,
+      storeId: destinationType === 'STORE' ? purchaseStoreId : '',
+      storeName: resolvedStore?.name || (destinationType === 'STORE' ? existingDraft?.storeName : undefined),
+      purchaseDate: purchaseDate.trim() || toLocalYMD(new Date()),
+      supplierName: supplierName.trim(),
+      supplierPhone: supplierPhone.trim(),
+      invoiceNumber: invoiceNumber.trim(),
+      paymentStatus,
+      notes: notes.trim(),
+      items: items.map(it => {
+        const prod = (dbState.products || []).find(p => p.id === it.productId);
+        return {
+          productId: it.productId,
+          productName: prod?.name,
+          productSku: prod?.sku,
+          productVariation: prod?.variation,
+          unit: prod?.unit,
+          quantity: it.quantity,
+          unitCost: it.unitCost,
+          sellingPrice: it.sellingPrice,
+        };
+      }),
+      createdByUserId: existingDraft?.createdByUserId || currentUser.id,
+      createdByName: existingDraft?.createdByName || currentUser.name,
+      createdAt: existingDraft?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const nextDrafts = upsertPurchaseDraft(draft);
+    setPurchaseDrafts(nextDrafts);
+    setEditingDraftId(null);
+
+    addToast({
+      type: 'success',
+      title: existingDraft ? 'Purchase Draft Updated' : 'Saved to Local Drafts',
+      description:
+        'Saved locally on this device only (not sent to database). Publish or delete anytime from Drafts.',
+    });
+    setPurchasesSubTab('drafts');
+  };
+
+  // Publish a locally saved draft into the database & remove from local drafts
+  const handlePublishDraft = (draft: PurchaseDraft) => {
+    const effectiveDate = (draft.purchaseDate || '').trim() || toLocalYMD(new Date());
+    if (effectiveDate > toLocalYMD(new Date())) {
+      const msg = 'Purchase date cannot be in the future. Choose today or a previous date.';
+      addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+      openDraftForEditing(draft, msg);
+      return;
+    }
+
+    if (!draft.businessLocationKey) {
+      const msg = 'Please select a Business Location before publishing this draft.';
+      addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+      openDraftForEditing(draft, msg);
+      return;
+    }
+
+    if (draft.destinationType === 'STORE' && !draft.storeId) {
+      const msg = 'Please select a valid Store location before publishing this draft.';
+      addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+      openDraftForEditing(draft, msg);
+      return;
+    }
+
+    if (!draft.items || draft.items.length === 0) {
+      const msg = 'Please add at least one product before publishing this draft.';
+      addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+      openDraftForEditing(draft, msg);
+      return;
+    }
+
+    const finalItems = draft.items.map(item => {
+      const rawSell = String(item.sellingPrice ?? '').trim();
+      const parsedSell = rawSell !== '' ? parseFloat(rawSell) : undefined;
+      return {
+        productId: item.productId,
+        quantity: parseFloat(String(item.quantity)) || 0,
+        unitCost: parseFloat(String(item.unitCost)) || 0,
+        sellingPrice:
+          parsedSell !== undefined && Number.isFinite(parsedSell) ? parsedSell : undefined,
+      };
+    });
+
+    for (const item of finalItems) {
+      if (!item.productId) {
+        const msg = 'Please select a valid product for all items before publishing.';
+        addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+        openDraftForEditing(draft, msg);
+        return;
+      }
+      if (item.quantity <= 0) {
+        const msg = 'Quantity must be greater than 0 for all items before publishing.';
+        addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+        openDraftForEditing(draft, msg);
+        return;
+      }
+      if (item.unitCost <= 0) {
+        const msg = 'Unit cost must be greater than 0 for all items before publishing.';
+        addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+        openDraftForEditing(draft, msg);
+        return;
+      }
+      if (item.sellingPrice !== undefined && item.sellingPrice < 0) {
+        const msg = 'Selling price cannot be negative.';
+        addToast({ type: 'warning', title: 'Complete Draft Before Publishing', description: msg });
+        openDraftForEditing(draft, msg);
+        return;
+      }
+    }
+
+    const finalSupplierName = draft.supplierName.trim() || 'Walk-in Supplier';
+    const finalSupplierPhone = draft.supplierPhone.trim() || undefined;
+
+    const res = PurchaseService.createPurchase(
+      {
+        shopId: draft.shopId || availableShops[0]?.id || '',
+        storeId: draft.destinationType === 'STORE' ? draft.storeId : undefined,
+        supplierName: finalSupplierName,
+        supplierPhone: finalSupplierPhone,
+        date: effectiveDate,
+        invoiceNumber: draft.invoiceNumber.trim() || undefined,
+        items: finalItems,
+        paymentStatus: draft.paymentStatus || 'PAID',
+        notes: draft.notes || '',
+      },
+      currentUser
+    );
+
+    if (res.success) {
+      if (finalSupplierName.toLowerCase() !== 'walk-in supplier' && finalSupplierPhone) {
+        const nextSaved: SavedSupplier[] = [
+          { name: finalSupplierName, phone: finalSupplierPhone },
+          ...savedSuppliers.filter(s => s.name.toLowerCase() !== finalSupplierName.toLowerCase()),
+        ];
+        setSavedSuppliers(nextSaved);
+        persistSavedSuppliers(nextSaved);
+      }
+
+      const nextDrafts = deletePurchaseDraft(draft.id);
+      setPurchaseDrafts(nextDrafts);
+      if (editingDraftId === draft.id) {
+        setEditingDraftId(null);
+      }
+
+      addToast({
+        type: 'success',
+        title: 'Draft Published & Stock Added',
+        description:
+          draft.destinationType === 'STORE'
+            ? `Order from ${finalSupplierName} published for ${effectiveDate} and added to Store warehouse stock.`
+            : `Order from ${finalSupplierName} published for ${effectiveDate}. Shop floor inventories were restocked.`,
+      });
+      setPurchasesSubTab('list');
+    } else {
+      addToast({
+        type: 'error',
+        title: 'Could Not Publish Draft',
+        description: res.error || 'Please check the draft details and try again.',
+      });
+    }
+  };
+
+  const handleConfirmDeleteDraft = () => {
+    if (!deletingDraft) return;
+    const targetName = deletingDraft.supplierName.trim() || 'Untitled Draft';
+    const nextDrafts = deletePurchaseDraft(deletingDraft.id);
+    setPurchaseDrafts(nextDrafts);
+    if (editingDraftId === deletingDraft.id) {
+      setEditingDraftId(null);
+    }
+    setDeletingDraft(null);
+    addToast({
+      type: 'info',
+      title: 'Draft Deleted',
+      description: `Local draft (${targetName}) was permanently removed from this device.`,
+    });
+  };
+
   const handleCancelForm = () => {
+    const returnToDrafts = !!editingDraftId;
     setEditingPurchase(null);
     setIsEditMode(false);
+    setEditingDraftId(null);
     setFormError('');
-    setPurchasesSubTab('list');
+    setPurchasesSubTab(returnToDrafts ? 'drafts' : 'list');
   };
 
   // Purchase Return handlers
@@ -2183,31 +2516,63 @@ export const AdminPurchases: React.FC = () => {
                 <div className="flex items-center gap-2">
                   {isEditMode ? (
                     <Pencil className="w-5 h-5 text-amber-400 shrink-0" />
+                  ) : editingDraftId ? (
+                    <FileText className="w-5 h-5 text-amber-400 shrink-0" />
                   ) : (
                     <PurchaseIcon className="w-5 h-5 text-orange-400 shrink-0" />
                   )}
                   <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
                     {editingPurchase
                       ? `Edit Purchase ${editingPurchase.purchaseNumber || ''}`
-                      : 'Add Purchase'}
+                      : editingDraftId
+                        ? 'Edit Purchase Draft'
+                        : 'Add Purchase'}
                   </h2>
+                  {editingDraftId && !editingPurchase && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                      Local Draft
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {editingPurchase
                     ? 'Correct purchased quantities or costs and recalculate inventory automatically'
-                    : 'Record incoming supplier stock and add quantities directly to Shop Floor or Store Warehouse'}
+                    : editingDraftId
+                      ? 'Saved locally on this device — continue editing, update draft, or publish to add stock'
+                      : 'Record incoming supplier stock and add quantities directly to Shop Floor or Store Warehouse'}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCancelForm}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-semibold transition shrink-0"
-            >
-              <ClipboardList className="w-3.5 h-3.5 text-orange-400" />
-              <span>Purchase List</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {!isEditMode && !editingPurchase && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDraftId(null);
+                    setPurchasesSubTab('drafts');
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 hover:text-amber-200 text-xs font-semibold transition shrink-0"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Drafts</span>
+                  {accessibleDrafts.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-bold">
+                      {accessibleDrafts.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCancelForm}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-semibold transition shrink-0"
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-orange-400" />
+                <span>Purchase List</span>
+              </button>
+            </div>
           </div>
 
           {formError && (
@@ -2800,15 +3165,17 @@ export const AdminPurchases: React.FC = () => {
                             )}
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => removeItemRow(idx)}
-                            className="shrink-0 p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                            title="Remove product"
-                            aria-label="Remove product"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {!isEditMode && !editingPurchase && (
+                            <button
+                              type="button"
+                              onClick={() => removeItemRow(idx)}
+                              className="shrink-0 p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                              title="Remove product"
+                              aria-label="Remove product"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
 
                         {(() => {
@@ -2978,16 +3345,34 @@ export const AdminPurchases: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleCancelForm}
-                  className="sm:w-40 px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition"
+                  className="sm:w-32 px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition"
                 >
                   Cancel
                 </button>
+                {!editingPurchase && !isEditMode && (
+                  <button
+                    type="button"
+                    id="save-purchase-draft-btn"
+                    onClick={handleSaveDraft}
+                    className="sm:w-48 px-4 py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 active:bg-amber-500/30 border border-amber-500/40 text-amber-300 hover:text-amber-200 font-bold shadow transition flex items-center justify-center gap-2"
+                    title="Save locally on this device only (not sent to database)"
+                  >
+                    <Bookmark className="w-4 h-4" />
+                    <span>{editingDraftId ? 'Update Draft' : 'Save to Draft'}</span>
+                  </button>
+                )}
                 <button
                   type="submit"
                   className="flex-1 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-bold shadow-lg transition flex items-center justify-center gap-2"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{editingPurchase ? 'Update & Recalculate Stock' : 'Record Purchase & Add Stock'}</span>
+                  <span>
+                    {editingPurchase
+                      ? 'Update & Recalculate Stock'
+                      : editingDraftId
+                        ? 'Publish Purchase & Add Stock'
+                        : 'Record Purchase & Add Stock'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -3387,6 +3772,363 @@ export const AdminPurchases: React.FC = () => {
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // VIEW 1B: LOCAL PURCHASE DRAFTS (SAVED LOCALLY ONLY)
+  // ─────────────────────────────────────────────────────────────
+  if (purchasesSubTab === 'drafts') {
+    return (
+      <div
+        id="admin-purchase-drafts-view"
+        className="flex-1 p-3.5 sm:p-6 bg-slate-950 text-slate-100 overflow-y-auto pb-24 sm:pb-6"
+      >
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-800">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/25 shrink-0">
+              <FileText className="w-5 h-5 text-amber-400" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                  Purchase Drafts
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold uppercase tracking-wider">
+                  Local Only ({accessibleDrafts.length})
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Stored locally on this device only — never sent to the database until you click Publish.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPurchasesSubTab('list')}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white font-semibold text-xs transition"
+            >
+              <ClipboardList className="w-4 h-4 text-orange-400" />
+              <span>Purchase List</span>
+            </button>
+            {canRecordPurchase && (
+              <button
+                type="button"
+                onClick={openNewPurchasePage}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Purchase</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Search bar when drafts exist */}
+        {accessibleDrafts.length > 0 && (
+          <div className="mb-4 relative max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={draftSearchQuery}
+              onChange={e => setDraftSearchQuery(e.target.value)}
+              placeholder="Search drafts by supplier, product, invoice, notes..."
+              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-9 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            />
+            {draftSearchQuery && (
+              <button
+                type="button"
+                onClick={() => setDraftSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Empty State */}
+        {filteredDrafts.length === 0 ? (
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 sm:p-12 text-center max-w-xl mx-auto mt-6">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto mb-3.5">
+              <Bookmark className="w-6 h-6 text-amber-400" />
+            </div>
+            <h3 className="text-base font-bold text-white">
+              {accessibleDrafts.length === 0 ? 'No Saved Purchase Drafts' : 'No Matching Drafts'}
+            </h3>
+            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+              {accessibleDrafts.length === 0
+                ? 'When adding a new purchase, click "Save to Draft" to keep it saved locally on this device forever until you are ready to publish or delete it.'
+                : 'Try adjusting your search query to find the draft you are looking for.'}
+            </p>
+            {accessibleDrafts.length === 0 && canRecordPurchase && (
+              <button
+                type="button"
+                onClick={openNewPurchasePage}
+                className="mt-5 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-lg transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create New Purchase</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredDrafts.map(draft => {
+              const draftTotal = (draft.items || []).reduce((sum, it) => {
+                const qty = parseFloat(String(it.quantity)) || 0;
+                const cost = parseFloat(String(it.unitCost)) || 0;
+                return sum + qty * cost;
+              }, 0);
+              const draftTotalUnits = (draft.items || []).reduce(
+                (sum, it) => sum + (parseFloat(String(it.quantity)) || 0),
+                0
+              );
+              const resolvedShopName =
+                (draft.shopId && shopNameById[draft.shopId]) || draft.shopName || 'No Shop Selected';
+              const resolvedStore =
+                draft.destinationType === 'STORE' && draft.storeId
+                  ? (dbState.stores || []).find(st => st.id === draft.storeId)
+                  : undefined;
+              const locationReady =
+                !!draft.businessLocationKey &&
+                (draft.destinationType !== 'STORE' || !!draft.storeId);
+
+              return (
+                <div
+                  key={draft.id}
+                  className="bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-lg flex flex-col justify-between gap-4 transition"
+                >
+                  <div className="space-y-3.5">
+                    {/* Card Top Metadata */}
+                    <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-800/80">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold uppercase tracking-wider">
+                            <Bookmark className="w-2.5 h-2.5" />
+                            Local Draft
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-medium">
+                            <Store className="w-2.5 h-2.5 text-sky-400" />
+                            {resolvedShopName}
+                          </span>
+                          {locationReady ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/25 text-blue-300 text-[10px] font-medium">
+                              {draft.destinationType === 'STORE' ? (
+                                <>
+                                  <Warehouse className="w-2.5 h-2.5" />
+                                  {resolvedStore?.name || draft.storeName || 'Store Warehouse'}
+                                </>
+                              ) : (
+                                <>
+                                  <Store className="w-2.5 h-2.5" />
+                                  Shop Floor
+                                </>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/25 text-rose-300 text-[10px] font-semibold">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Location Not Set
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                          {draft.supplierName.trim() || 'Walk-in Supplier'}
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-[11px] text-slate-400">
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-slate-500" />
+                            {formatReadableYMD(draft.purchaseDate || todayYMD)}
+                          </span>
+                          {draft.supplierPhone && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="w-3 h-3 text-slate-500" />
+                              {draft.supplierPhone}
+                            </span>
+                          )}
+                          {draft.invoiceNumber && (
+                            <span className="font-mono text-slate-300">
+                              Inv #{draft.invoiceNumber}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                            draft.paymentStatus === 'PAID'
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                              : draft.paymentStatus === 'PARTIAL'
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
+                                : 'bg-rose-500/15 text-rose-300 border border-rose-500/25'
+                          }`}
+                        >
+                          {draft.paymentStatus}
+                        </span>
+                        <div className="flex items-center justify-end gap-1 text-[10px] text-slate-500 mt-1.5">
+                          <Clock className="w-3 h-3" />
+                          <span>Saved {formatDateTime(draft.updatedAt)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Draft Products List */}
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+                        <span className="font-semibold uppercase tracking-wider text-slate-400">
+                          Draft Products ({draft.items.length})
+                        </span>
+                        <span className="font-mono text-slate-300">
+                          {draftTotalUnits} unit(s)
+                        </span>
+                      </div>
+                      {draft.items.length === 0 ? (
+                        <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] text-amber-300/90">
+                          No products added yet — click Edit to add items before publishing.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                          {draft.items.map((it, idx) => {
+                            const liveProd = (dbState.products || []).find(
+                              p => p.id === it.productId
+                            );
+                            const name = liveProd?.name || it.productName || 'Unknown Product';
+                            const variation = liveProd?.variation || it.productVariation;
+                            const sku = liveProd?.sku || it.productSku;
+                            const qty = parseFloat(String(it.quantity)) || 0;
+                            const cost = parseFloat(String(it.unitCost)) || 0;
+                            const lineTotal = qty * cost;
+
+                            return (
+                              <div
+                                key={`${draft.id}_${it.productId}_${idx}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800/80 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-100 truncate">
+                                    {name}
+                                    {variation ? (
+                                      <span className="text-slate-400 font-normal">
+                                        {' '}
+                                        ({variation})
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 font-mono">
+                                    {qty} × {formatCurrency(cost, settings.currencySymbol)}
+                                    {sku ? ` • ${sku}` : ''}
+                                  </p>
+                                </div>
+                                <span className="font-mono font-bold text-slate-200 shrink-0">
+                                  {formatCurrency(lineTotal, settings.currencySymbol)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {draft.notes && (
+                      <p className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/70 rounded-lg px-3 py-2">
+                        <span className="text-slate-500 font-semibold">Notes:</span> {draft.notes}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Card Footer: Total + Edit / Publish / Delete */}
+                  <div className="pt-3 border-t border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-slate-400 font-medium">
+                        Estimated Purchase Total
+                      </span>
+                      <span className="text-base font-bold font-mono text-white">
+                        {formatCurrency(draftTotal, settings.currencySymbol)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openDraftForEditing(draft)}
+                        className="flex-1 min-w-[95px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold transition"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePublishDraft(draft)}
+                        className="flex-[1.4] min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold shadow transition"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Publish</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDeletingDraft(draft)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-600 border border-rose-500/30 text-rose-400 hover:text-white text-xs font-semibold transition"
+                        title="Delete Draft"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Confirm Delete Local Draft Modal */}
+        {deletingDraft && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-5 shadow-2xl">
+              <div className="flex items-start gap-3 mb-4">
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/25 shrink-0">
+                  <Trash2 className="w-5 h-5 text-rose-400" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">Delete Local Draft?</h3>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    Are you sure you want to permanently delete the draft for{' '}
+                    <strong className="text-white">
+                      {deletingDraft.supplierName.trim() || 'Walk-in Supplier'}
+                    </strong>{' '}
+                    ({deletingDraft.items.length} item(s))? This only deletes the local draft on this
+                    device and cannot be undone.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setDeletingDraft(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteDraft}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow transition inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Draft</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -4333,6 +5075,20 @@ export const AdminPurchases: React.FC = () => {
                         : 'Custom'}
               )
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPurchasesSubTab('drafts')}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/30 text-amber-300 font-semibold text-xs transition"
+          >
+            <FileText className="w-4 h-4" />
+            <span>Drafts</span>
+            {accessibleDrafts.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                {accessibleDrafts.length}
+              </span>
+            )}
           </button>
 
           <button

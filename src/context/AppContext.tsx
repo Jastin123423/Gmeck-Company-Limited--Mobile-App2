@@ -10,7 +10,7 @@ import { getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } fro
 
 export type StoresSubTab = 'stores' | 'inventory' | 'transfer' | 'list' | 'transfer_view';
 export type InventoryLocationFilter = 'ALL' | 'SHOP' | 'STORE' | 'ADJUST' | 'ADJUSTMENT_LIST';
-export type PurchasesSubTab = 'list' | 'add' | 'returns' | 'suppliers';
+export type PurchasesSubTab = 'list' | 'add' | 'drafts' | 'returns' | 'suppliers';
 export type ExpensesSubTab = 'list' | 'add';
 export type ProductsSubTab = 'product_list' | 'add_product' | 'category_list' | 'add_category';
 export type ShopsSubTab = 'list' | 'add';

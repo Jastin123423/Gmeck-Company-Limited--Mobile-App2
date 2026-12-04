@@ -1077,13 +1077,11 @@ export const NewSalePOS: React.FC = () => {
 
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.trim();
-    const hasVerification = customerPhotos.length > 0 || hasAnyCustomerImei();
 
-    if (!cleanName || !cleanPhone || !hasVerification) {
+    if (!cleanName || !cleanPhone) {
       setCustomerFieldErrors({
         name: !cleanName,
         phone: !cleanPhone,
-        photos: !hasVerification,
       });
 
       if (!cleanName) {
@@ -1101,21 +1099,6 @@ export const NewSalePOS: React.FC = () => {
           type: 'error',
           title: 'Namba ya Simu Inahitajika',
           description: 'Tafadhali jaza Namba ya Simu ya mteja kabla ya kukamilisha mauzo.',
-        });
-      } else if (customerVerifyMode === 'IMEI') {
-        customerImeiInputRef.current?.focus();
-        customerImeiInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        addToast({
-          type: 'error',
-          title: 'Namba ya IMEI Inahitajika',
-          description: 'Tafadhali andika namba ya IMEI ya bidhaa au piga picha kabla ya kukamilisha mauzo.',
-        });
-      } else {
-        customerPhotosBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        addToast({
-          type: 'error',
-          title: 'Picha au IMEI Inahitajika',
-          description: 'Tafadhali piga picha ya bidhaa au chagua "Andika IMEI" kabla ya kukamilisha mauzo.',
         });
       }
       return false;
@@ -1424,7 +1407,9 @@ export const NewSalePOS: React.FC = () => {
           description: savedCustomerRecord
             ? savedCustomerRecord.imageUrls.length > 0
               ? `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na picha ${savedCustomerRecord.imageUrls.length} zimehifadhiwa.`
-              : `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na IMEI zimehifadhiwa.`
+              : savedCustomerRecord.imei
+                ? `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja na IMEI zimehifadhiwa.`
+                : `Receipt #${result.sale.receiptNumber} generated. Taarifa za mteja zimehifadhiwa.`
             : `Receipt #${result.sale.receiptNumber} generated. Inventory updated.`,
         });
         showReceipt(result.sale);
@@ -1914,14 +1899,10 @@ export const NewSalePOS: React.FC = () => {
         const isCustomerNameMissing = isCustomerDetailsEnabled && !customerName.trim();
         const isCustomerPhoneMissing = isCustomerDetailsEnabled && !customerPhone.trim();
         const hasImeiEntered = hasAnyCustomerImei();
-        const isCustomerVerificationMissing =
-          isCustomerDetailsEnabled && customerPhotos.length === 0 && !hasImeiEntered;
-        const isCustomerDetailsMissing =
-          isCustomerNameMissing || isCustomerPhoneMissing || isCustomerVerificationMissing;
+        const isCustomerDetailsMissing = isCustomerNameMissing || isCustomerPhoneMissing;
         const hasCustomerFieldError = Boolean(
           (customerFieldErrors.name && isCustomerNameMissing) ||
-            (customerFieldErrors.phone && isCustomerPhoneMissing) ||
-            (customerFieldErrors.photos && isCustomerVerificationMissing)
+            (customerFieldErrors.phone && isCustomerPhoneMissing)
         );
         const hasValidItems =
           cart.length > 0 &&
@@ -2034,12 +2015,12 @@ export const NewSalePOS: React.FC = () => {
                 {customerVerifyMode === 'IMEI' && customerPhotos.length === 0
                   ? hasImeiEntered
                     ? 'IMEI Imewekwa'
-                    : 'IMEI Inahitajika'
+                    : 'IMEI (Hiari)'
                   : `Picha ${customerPhotos.length}/${
                       cart.length > 0
                         ? Math.min(MAX_TOTAL_CUSTOMER_PHOTOS, cart.length * MAX_PHOTOS_PER_PRODUCT)
                         : MAX_PHOTOS_PER_PRODUCT
-                    }`}
+                    } (Hiari)`}
               </span>
             </div>
 
@@ -2150,14 +2131,10 @@ export const NewSalePOS: React.FC = () => {
                   <div>
                     <label
                       htmlFor="pos-customer-imei-input"
-                      className={`block text-[10px] font-semibold mb-1 ${
-                        customerFieldErrors.photos && isCustomerVerificationMissing
-                          ? 'text-rose-400'
-                          : 'text-slate-400'
-                      }`}
+                      className="block text-[10px] font-semibold mb-1 text-slate-400"
                     >
                       Namba ya IMEI / Serial {cart[0] ? `(${cart[0].product.name})` : ''}{' '}
-                      <span className="text-rose-400">*</span>
+                      <span className="text-slate-500 font-normal">(Hiari)</span>
                     </label>
                     <div className="relative">
                       <Hash className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2172,24 +2149,17 @@ export const NewSalePOS: React.FC = () => {
                           if (cart[0]) {
                             setProductImeis(prev => ({ ...prev, [cart[0].product.id]: val }));
                           }
-                          if (customerFieldErrors.photos && val.trim()) {
-                            setCustomerFieldErrors(prev => ({ ...prev, photos: false }));
-                          }
                         }}
-                        placeholder="Mfano: 356938035643809"
+                        placeholder="Mfano: 356938035643809 (Hiari)"
                         autoComplete="off"
-                        className={`w-full rounded-lg pl-8 pr-2.5 py-2 text-xs text-white font-mono focus:outline-none transition ${
-                          customerFieldErrors.photos && isCustomerVerificationMissing
-                            ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 placeholder-rose-300/70'
-                            : 'bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500'
-                        }`}
+                        className="w-full rounded-lg pl-8 pr-2.5 py-2 text-xs text-white font-mono focus:outline-none transition bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500"
                       />
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-1.5">
                     <div className="text-[10px] font-semibold text-slate-400">
-                      Andika IMEI / Serial kwa kila bidhaa:
+                      Andika IMEI / Serial kwa kila bidhaa (Hiari):
                     </div>
                     {cart.map((ci, idx) => (
                       <div key={ci.product.id} className="space-y-0.5">
@@ -2205,29 +2175,15 @@ export const NewSalePOS: React.FC = () => {
                             onChange={e => {
                               const val = e.target.value;
                               setProductImeis(prev => ({ ...prev, [ci.product.id]: val }));
-                              if (customerFieldErrors.photos && val.trim()) {
-                                setCustomerFieldErrors(prev => ({ ...prev, photos: false }));
-                              }
                             }}
-                            placeholder={`IMEI ya ${ci.product.name}...`}
+                            placeholder={`IMEI ya ${ci.product.name} (Hiari)...`}
                             autoComplete="off"
-                            className={`w-full rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white font-mono focus:outline-none transition ${
-                              customerFieldErrors.photos && isCustomerVerificationMissing
-                                ? 'bg-rose-950/30 border border-rose-500 placeholder-rose-300/70'
-                                : 'bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500'
-                            }`}
+                            className="w-full rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white font-mono focus:outline-none transition bg-slate-950 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-emerald-500"
                           />
                         </div>
                       </div>
                     ))}
                   </div>
-                )}
-
-                {customerFieldErrors.photos && isCustomerVerificationMissing && (
-                  <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Andika namba ya IMEI au piga picha kabla ya kukamilisha mauzo.</span>
-                  </p>
                 )}
               </div>
             ) : (
@@ -2247,11 +2203,9 @@ export const NewSalePOS: React.FC = () => {
                         disabled={allSlotsFull || isLoadingPhoto || isProcessing}
                         onClick={() => openCameraForProduct()}
                         className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold border transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
-                          customerFieldErrors.photos && isCustomerVerificationMissing
-                            ? 'bg-rose-950/40 border-rose-500 text-rose-300 ring-2 ring-rose-500/30'
-                            : allSlotsFull
-                              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                              : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          allSlotsFull
+                            ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                            : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         {isLoadingPhoto ? (
@@ -2266,7 +2220,7 @@ export const NewSalePOS: React.FC = () => {
                               {allSlotsFull
                                 ? `Picha ${customerPhotos.length}/${maxAllowedForCart} Zimekamilika`
                                 : customerPhotos.length === 0
-                                  ? `Piga Picha ya Bidhaa (Original · hadi ${MAX_PHOTOS_PER_PRODUCT}/bidhaa)`
+                                  ? `Piga Picha ya Bidhaa (Hiari · hadi ${MAX_PHOTOS_PER_PRODUCT}/bidhaa)`
                                   : `Piga Picha Nyingine (${customerPhotos.length}/${maxAllowedForCart})`}
                             </span>
                           </>
@@ -2308,13 +2262,6 @@ export const NewSalePOS: React.FC = () => {
                     </>
                   );
                 })()}
-
-                {customerFieldErrors.photos && isCustomerVerificationMissing && (
-                  <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Piga picha ya bidhaa au chagua &ldquo;Andika IMEI&rdquo; kabla ya kukamilisha mauzo.</span>
-                  </p>
-                )}
               </div>
             )}
 
@@ -2918,9 +2865,7 @@ export const NewSalePOS: React.FC = () => {
 
             if (
               isCustomerDetailsActive &&
-              (!customerName.trim() ||
-                !customerPhone.trim() ||
-                (customerPhotos.length === 0 && !hasAnyCustomerImei()))
+              (!customerName.trim() || !customerPhone.trim())
             ) {
               addDraftToCart(payload.items);
               setPaymentMethod(payload.paymentMethod as PaymentMethod);

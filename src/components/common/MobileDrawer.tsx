@@ -45,6 +45,11 @@ import {
   isPlatformAdmin,
   isShopAdmin,
 } from '../../utils/permissions';
+import {
+  loadPurchaseDrafts,
+  subscribePurchaseDrafts,
+  type PurchaseDraft,
+} from '../../utils/purchaseDrafts';
 
 interface MobileDrawerProps {
   isOpen: boolean;
@@ -131,6 +136,16 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
     }
   }, [activeTab]);
 
+  const [purchaseDrafts, setPurchaseDrafts] = useState<PurchaseDraft[]>(() =>
+    loadPurchaseDrafts()
+  );
+
+  useEffect(() => {
+    return subscribePurchaseDrafts(() => {
+      setPurchaseDrafts(loadPurchaseDrafts());
+    });
+  }, []);
+
   if (!isOpen || !currentUser) return null;
 
   const isPlatformAdm = isPlatformAdmin(currentUser);
@@ -170,6 +185,14 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
   ).length;
   const accessibleReturnsCount = (dbState.purchaseReturns || []).filter(
     r => !scopedShopIds || scopedShopIds.length === 0 || scopedShopIds.includes(r.shopId)
+  ).length;
+  const accessibleDraftsCount = purchaseDrafts.filter(
+    d =>
+      !scopedShopIds ||
+      scopedShopIds.length === 0 ||
+      !d.shopId ||
+      scopedShopIds.includes(d.shopId) ||
+      d.createdByUserId === currentUser.id
   ).length;
 
   const sellerPermissions = getEffectiveSellerPermissions(currentUser);
@@ -296,6 +319,13 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
           label: 'Add Purchase',
           icon: Plus,
           iconColor: 'text-emerald-400',
+        },
+        {
+          id: 'drafts',
+          label: 'Drafts',
+          icon: FileText,
+          iconColor: 'text-amber-400',
+          badge: accessibleDraftsCount || undefined,
         },
         {
           id: 'list',
@@ -562,7 +592,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
         childId as 'ALL' | 'SHOP' | 'STORE' | 'ADJUST' | 'ADJUSTMENT_LIST'
       );
     } else if (parentId === 'purchases') {
-      openPurchasesSubTab(childId as 'add' | 'list' | 'returns' | 'suppliers');
+      openPurchasesSubTab(childId as 'add' | 'drafts' | 'list' | 'returns' | 'suppliers');
     } else if (parentId === 'expenses') {
       openExpensesSubTab(childId as 'add' | 'list');
     } else if (parentId === 'products') {
