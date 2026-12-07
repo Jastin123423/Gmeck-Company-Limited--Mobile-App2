@@ -252,7 +252,6 @@ export const NewSalePOS: React.FC = () => {
   const [cartSearchVisibleCount, setCartSearchVisibleCount] = useState(PAGE_SIZE);
   const cartListRef = useRef<HTMLDivElement>(null);
   const cartSearchInputRef = useRef<HTMLInputElement>(null);
-  const assistantInputRef = useRef<HTMLInputElement>(null);
   const assistantSelectRef = useRef<HTMLSelectElement>(null);
   const assistantFieldRef = useRef<HTMLDivElement>(null);
   const customerNameInputRef = useRef<HTMLInputElement>(null);
@@ -271,33 +270,62 @@ export const NewSalePOS: React.FC = () => {
     dbState.shops[0]?.id ||
     '';
 
+  const cartShopId = cart.find(item => item.product.shopId)?.product.shopId || '';
+
   const activePosShop = useMemo(() => {
+    if (currentShop?.id) {
+      const live = (dbState.shops || []).find(s => s.id === currentShop.id);
+      if (live) return live;
+    }
+    if (cartShopId) {
+      const byCart = (dbState.shops || []).find(s => s.id === cartShopId);
+      if (byCart) return byCart;
+    }
     if (targetShopId && targetShopId !== 'ALL') {
       const found = (dbState.shops || []).find(s => s.id === targetShopId);
       if (found) return found;
     }
-    return currentShop || (dbState.shops || [])[0] || null;
-  }, [dbState.shops, targetShopId, currentShop]);
+    return (dbState.shops || [])[0] || null;
+  }, [dbState.shops, currentShop, cartShopId, targetShopId]);
 
-  const shopAssistants = useMemo(
-    () => (activePosShop?.assistants || []).map(n => n.trim()).filter(Boolean),
-    [activePosShop]
-  );
+  const shopAssistants = useMemo(() => {
+    const direct = (activePosShop?.assistants || []).map(n => n.trim()).filter(Boolean);
+    if (direct.length > 0) return direct;
+    if (selectedShopId === 'ALL' && !cartShopId) {
+      const seen = new Set<string>();
+      const pooled: string[] = [];
+      for (const sh of availableShops) {
+        for (const raw of sh.assistants || []) {
+          const name = raw.trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          pooled.push(name);
+        }
+      }
+      return pooled;
+    }
+    return [];
+  }, [activePosShop, selectedShopId, cartShopId, availableShops]);
 
   const isSalesAssistantRequired =
     Boolean(settings.enableSalesAssistant) || shopAssistants.length > 0;
 
-  // Keep selected assistant strictly matched to the active shop's registered assistants when configured
+  // Keep selected assistant strictly matched to the active shop's registered assistants (selection only)
   useEffect(() => {
-    if (shopAssistants.length > 0 && assistantName.trim()) {
-      const matched = shopAssistants.find(
-        n => n.toLowerCase() === assistantName.trim().toLowerCase()
-      );
-      if (!matched) {
-        setAssistantName('');
-      } else if (matched !== assistantName) {
-        setAssistantName(matched);
-      }
+    if (!assistantName.trim()) return;
+    if (shopAssistants.length === 0) {
+      setAssistantName('');
+      return;
+    }
+    const matched = shopAssistants.find(
+      n => n.toLowerCase() === assistantName.trim().toLowerCase()
+    );
+    if (!matched) {
+      setAssistantName('');
+    } else if (matched !== assistantName) {
+      setAssistantName(matched);
     }
   }, [shopAssistants, assistantName]);
 
@@ -1335,8 +1363,7 @@ export const NewSalePOS: React.FC = () => {
     if (isSalesAssistantRequired && !assistantName.trim()) {
       setAssistantNameError(true);
       assistantSelectRef.current?.focus();
-      assistantInputRef.current?.focus();
-      (assistantFieldRef.current || assistantSelectRef.current || assistantInputRef.current)?.scrollIntoView({
+      (assistantFieldRef.current || assistantSelectRef.current)?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       });
@@ -1346,7 +1373,7 @@ export const NewSalePOS: React.FC = () => {
         description:
           shopAssistants.length > 0
             ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
-            : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
+            : 'Hakuna Shop Assistants waliosajiliwa kwenye duka hili. Muombe Shop Admin awaongeze kwenye Shops.',
       });
       return;
     }
@@ -1965,14 +1992,14 @@ export const NewSalePOS: React.FC = () => {
           <div ref={assistantFieldRef}>
             <div className="flex items-center justify-between gap-2 mb-1">
               <label
-                htmlFor={shopAssistants.length > 0 ? 'pos-assistant-name-select' : 'pos-assistant-name-input'}
+                htmlFor="pos-assistant-name-select"
                 className={`block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider ${
                   assistantNameError && isAssistantMissing ? 'text-rose-400' : 'text-slate-400'
                 }`}
               >
                 Jina la Muuzaji <span className="text-rose-400">*</span>
               </label>
-              {shopAssistants.length > 0 && assistantName && (
+              {assistantName && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400 truncate max-w-[60%]">
                   <CheckCircle className="w-3 h-3 shrink-0" />
                   <span className="truncate">{assistantName}</span>
@@ -1980,77 +2007,55 @@ export const NewSalePOS: React.FC = () => {
               )}
             </div>
 
-            {shopAssistants.length > 0 ? (
-              <div className="relative">
-                <UserIcon
-                  className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
-                    assistantName ? 'text-blue-400' : 'text-slate-400'
-                  }`}
-                />
-                <select
-                  ref={assistantSelectRef}
-                  id="pos-assistant-name-select"
-                  value={assistantName}
-                  onChange={e => {
-                    setAssistantName(e.target.value);
-                    if (assistantNameError && e.target.value.trim()) {
-                      setAssistantNameError(false);
-                    }
-                  }}
-                  className={`w-full appearance-none rounded-lg pl-8 pr-8 py-2 text-xs font-semibold focus:outline-none transition cursor-pointer ${
-                    assistantNameError && isAssistantMissing
-                      ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 text-rose-200 focus:ring-rose-500'
+            <div className="relative">
+              <UserIcon
+                className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+                  assistantName ? 'text-blue-400' : 'text-slate-400'
+                }`}
+              />
+              <select
+                ref={assistantSelectRef}
+                id="pos-assistant-name-select"
+                value={assistantName}
+                disabled={shopAssistants.length === 0}
+                onChange={e => {
+                  setAssistantName(e.target.value);
+                  if (assistantNameError && e.target.value.trim()) {
+                    setAssistantNameError(false);
+                  }
+                }}
+                className={`w-full appearance-none rounded-lg pl-8 pr-8 py-2 text-xs font-semibold focus:outline-none transition ${
+                  shopAssistants.length === 0
+                    ? 'bg-slate-900/70 border border-amber-500/40 text-amber-300/80 cursor-not-allowed'
+                    : assistantNameError && isAssistantMissing
+                      ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 text-rose-200 focus:ring-rose-500 cursor-pointer'
                       : assistantName
-                        ? 'bg-slate-900 border border-blue-500/60 text-white focus:ring-1 focus:ring-blue-500'
-                        : 'bg-slate-900 border border-slate-800 text-slate-400 focus:ring-1 focus:ring-blue-500'
-                  }`}
-                >
-                  <option value="" className="bg-slate-900 text-slate-400">
-                    Select...
+                        ? 'bg-slate-900 border border-blue-500/60 text-white focus:ring-1 focus:ring-blue-500 cursor-pointer'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 focus:ring-1 focus:ring-blue-500 cursor-pointer'
+                }`}
+              >
+                <option value="" className="bg-slate-900 text-slate-400">
+                  {shopAssistants.length > 0 ? 'Select...' : 'Hakuna majina (Ongeza kwenye Shops)'}
+                </option>
+                {shopAssistants.map(name => (
+                  <option key={name} value={name} className="bg-slate-900 text-white">
+                    {name}
                   </option>
-                  {shopAssistants.map(name => (
-                    <option key={name} value={name} className="bg-slate-900 text-white">
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            ) : (
-              <>
-                <input
-                  ref={assistantInputRef}
-                  id="pos-assistant-name-input"
-                  type="text"
-                  value={assistantName}
-                  onChange={e => {
-                    setAssistantName(e.target.value);
-                    if (assistantNameError && e.target.value.trim()) {
-                      setAssistantNameError(false);
-                    }
-                  }}
-                  placeholder="Jina la Muuzaji..."
-                  autoComplete="off"
-                  className={`w-full rounded-lg px-3 py-2 text-xs text-white focus:outline-none transition ${
-                    assistantNameError && isAssistantMissing
-                      ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 placeholder-rose-300/70 focus:ring-rose-500'
-                      : 'bg-slate-900 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-blue-500'
-                  }`}
-                />
-                <p className="mt-1 text-[10px] text-slate-500">
-                  Tip: Shop Admin anaweza kuongeza Shop Assistants kwenye Shops ili uchague jina tu.
-                </p>
-              </>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+
+            {shopAssistants.length === 0 && (
+              <p className="mt-1 text-[10px] text-amber-400/90">
+                Shop Admin anapaswa kuongeza majina ya Shop Assistants kwenye Shops ili uchague hapa.
+              </p>
             )}
 
-            {assistantNameError && isAssistantMissing && (
+            {assistantNameError && isAssistantMissing && shopAssistants.length > 0 && (
               <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {shopAssistants.length > 0
-                    ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
-                    : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.'}
-                </span>
+                <span>Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.</span>
               </p>
             )}
           </div>
@@ -2949,8 +2954,7 @@ export const NewSalePOS: React.FC = () => {
               setAssistantNameError(true);
               window.setTimeout(() => {
                 assistantSelectRef.current?.focus();
-                assistantInputRef.current?.focus();
-                (assistantFieldRef.current || assistantSelectRef.current || assistantInputRef.current)?.scrollIntoView({
+                (assistantFieldRef.current || assistantSelectRef.current)?.scrollIntoView({
                   behavior: 'smooth',
                   block: 'center',
                 });
@@ -2961,7 +2965,7 @@ export const NewSalePOS: React.FC = () => {
                 description:
                   shopAssistants.length > 0
                     ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
-                    : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
+                    : 'Hakuna Shop Assistants waliosajiliwa kwenye duka hili. Muombe Shop Admin awaongeze kwenye Shops.',
               });
               return;
             }
