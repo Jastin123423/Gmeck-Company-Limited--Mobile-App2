@@ -371,12 +371,59 @@ async function deleteStore(db: any, payload: any) {
 // UPSERT HANDLERS
 // ──────────────────────────────────────────────────────────
 
+async function ensureShopAssistantsColumn(db: any): Promise<void> {
+  try {
+    const info = await db.prepare('PRAGMA table_info(shops)').all();
+    const cols = (info?.results || []).map((c: any) => String(c.name || '').toLowerCase());
+    if (!cols.includes('assistants')) {
+      await db.prepare("ALTER TABLE shops ADD COLUMN assistants TEXT NOT NULL DEFAULT '[]'").run();
+    }
+  } catch {
+    // Ignore if already migrated
+  }
+}
+
+function normalizeAssistantsList(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 100) break;
+  }
+  return cleaned;
+}
+
 async function upsertShop(db: any, shop: any) {
+  await ensureShopAssistantsColumn(db);
+  const existing = await db.prepare('SELECT * FROM shops WHERE id = ?').bind(shop.id).first();
+  const resolvedName = shop.name !== undefined && shop.name !== null ? shop.name : existing?.name || '';
+  const assistantsJson =
+    shop.assistants !== undefined
+      ? JSON.stringify(normalizeAssistantsList(shop.assistants))
+      : existing?.assistants || '[]';
+
   await db
     .prepare(
       `
-    INSERT INTO shops (id, name, code, description, address, phone, status, color, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO shops (id, name, code, description, address, phone, status, color, assistants, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       code = excluded.code,
@@ -385,19 +432,21 @@ async function upsertShop(db: any, shop: any) {
       phone = excluded.phone,
       status = excluded.status,
       color = excluded.color,
+      assistants = excluded.assistants,
       updated_at = excluded.updated_at
   `
     )
     .bind(
       shop.id,
-      shop.name,
-      shop.code || null,
-      shop.description || null,
-      shop.address || null,
-      shop.phone || null,
-      shop.status || 'ACTIVE',
-      shop.color || null,
-      shop.createdAt || new Date().toISOString(),
+      resolvedName,
+      shop.code !== undefined ? shop.code || null : existing?.code ?? null,
+      shop.description !== undefined ? shop.description || null : existing?.description ?? null,
+      shop.address !== undefined ? shop.address || null : existing?.address ?? null,
+      shop.phone !== undefined ? shop.phone || null : existing?.phone ?? null,
+      shop.status || existing?.status || 'ACTIVE',
+      shop.color !== undefined ? shop.color || null : existing?.color ?? null,
+      assistantsJson,
+      shop.createdAt || existing?.created_at || new Date().toISOString(),
       shop.updatedAt || new Date().toISOString()
     )
     .run();

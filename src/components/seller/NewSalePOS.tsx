@@ -253,6 +253,8 @@ export const NewSalePOS: React.FC = () => {
   const cartListRef = useRef<HTMLDivElement>(null);
   const cartSearchInputRef = useRef<HTMLInputElement>(null);
   const assistantInputRef = useRef<HTMLInputElement>(null);
+  const assistantSelectRef = useRef<HTMLSelectElement>(null);
+  const assistantFieldRef = useRef<HTMLDivElement>(null);
   const customerNameInputRef = useRef<HTMLInputElement>(null);
   const customerPhoneInputRef = useRef<HTMLInputElement>(null);
   const customerImeiInputRef = useRef<HTMLInputElement>(null);
@@ -268,6 +270,36 @@ export const NewSalePOS: React.FC = () => {
     currentUser?.assignedShopIds?.[0] ||
     dbState.shops[0]?.id ||
     '';
+
+  const activePosShop = useMemo(() => {
+    if (targetShopId && targetShopId !== 'ALL') {
+      const found = (dbState.shops || []).find(s => s.id === targetShopId);
+      if (found) return found;
+    }
+    return currentShop || (dbState.shops || [])[0] || null;
+  }, [dbState.shops, targetShopId, currentShop]);
+
+  const shopAssistants = useMemo(
+    () => (activePosShop?.assistants || []).map(n => n.trim()).filter(Boolean),
+    [activePosShop]
+  );
+
+  const isSalesAssistantRequired =
+    Boolean(settings.enableSalesAssistant) || shopAssistants.length > 0;
+
+  // Keep selected assistant strictly matched to the active shop's registered assistants when configured
+  useEffect(() => {
+    if (shopAssistants.length > 0 && assistantName.trim()) {
+      const matched = shopAssistants.find(
+        n => n.toLowerCase() === assistantName.trim().toLowerCase()
+      );
+      if (!matched) {
+        setAssistantName('');
+      } else if (matched !== assistantName) {
+        setAssistantName(matched);
+      }
+    }
+  }, [shopAssistants, assistantName]);
 
   const isCustomerDetailsActive = isCustomerDetailsEnabledForShop(settings, targetShopId);
 
@@ -1300,14 +1332,21 @@ export const NewSalePOS: React.FC = () => {
       return;
     }
 
-    if (Boolean(settings.enableSalesAssistant) && !assistantName.trim()) {
+    if (isSalesAssistantRequired && !assistantName.trim()) {
       setAssistantNameError(true);
+      assistantSelectRef.current?.focus();
       assistantInputRef.current?.focus();
-      assistantInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      (assistantFieldRef.current || assistantSelectRef.current || assistantInputRef.current)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
       addToast({
         type: 'error',
         title: 'Jina la Muuzaji Linahitajika',
-        description: 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
+        description:
+          shopAssistants.length > 0
+            ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
+            : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
       });
       return;
     }
@@ -1386,7 +1425,7 @@ export const NewSalePOS: React.FC = () => {
           discount: overallDiscount,
           amountReceived: tender,
           notes: saleNotes.trim(),
-          assistantName: settings.enableSalesAssistant
+          assistantName: isSalesAssistantRequired
             ? assistantName.trim() || undefined
             : undefined,
           saleDate: canBackdateSale ? saleDate || todayYMD : todayYMD,
@@ -1893,7 +1932,7 @@ export const NewSalePOS: React.FC = () => {
 
       {/* Checkout Panel (stays visible; compact on mobile while typing in search so results have full room above keyboard) */}
       {(() => {
-        const isAssistantEnabled = Boolean(settings.enableSalesAssistant);
+        const isAssistantEnabled = isSalesAssistantRequired;
         const isAssistantMissing = isAssistantEnabled && !assistantName.trim();
         const isCustomerDetailsEnabled = isCustomerDetailsActive;
         const isCustomerNameMissing = isCustomerDetailsEnabled && !customerName.trim();
@@ -1923,38 +1962,95 @@ export const NewSalePOS: React.FC = () => {
       <div className={`p-3 sm:p-3.5 bg-slate-950 border-t border-slate-800 space-y-2.5 safe-bottom ${isSearchingInCart ? 'hidden lg:block' : ''}`}>
         <div className={isCustomerDetailsEnabled ? 'max-h-[48vh] overflow-y-auto pr-0.5 space-y-2.5' : 'space-y-2.5'}>
         {isAssistantEnabled && (
-          <div>
-            <label
-              htmlFor="pos-assistant-name-input"
-              className={`block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider mb-1 ${
-                assistantNameError && isAssistantMissing ? 'text-rose-400' : 'text-slate-400'
-              }`}
-            >
-              Jina la Muuzaji <span className="text-rose-400">*</span>
-            </label>
-            <input
-              ref={assistantInputRef}
-              id="pos-assistant-name-input"
-              type="text"
-              value={assistantName}
-              onChange={e => {
-                setAssistantName(e.target.value);
-                if (assistantNameError && e.target.value.trim()) {
-                  setAssistantNameError(false);
-                }
-              }}
-              placeholder="Jina la Muuzaji..."
-              autoComplete="off"
-              className={`w-full rounded-lg px-3 py-2 text-xs text-white focus:outline-none transition ${
-                assistantNameError && isAssistantMissing
-                  ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 placeholder-rose-300/70 focus:ring-rose-500'
-                  : 'bg-slate-900 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-blue-500'
-              }`}
-            />
+          <div ref={assistantFieldRef}>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label
+                htmlFor={shopAssistants.length > 0 ? 'pos-assistant-name-select' : 'pos-assistant-name-input'}
+                className={`block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider ${
+                  assistantNameError && isAssistantMissing ? 'text-rose-400' : 'text-slate-400'
+                }`}
+              >
+                Jina la Muuzaji <span className="text-rose-400">*</span>
+              </label>
+              {shopAssistants.length > 0 && assistantName && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400 truncate max-w-[60%]">
+                  <CheckCircle className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{assistantName}</span>
+                </span>
+              )}
+            </div>
+
+            {shopAssistants.length > 0 ? (
+              <div className="relative">
+                <UserIcon
+                  className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${
+                    assistantName ? 'text-blue-400' : 'text-slate-400'
+                  }`}
+                />
+                <select
+                  ref={assistantSelectRef}
+                  id="pos-assistant-name-select"
+                  value={assistantName}
+                  onChange={e => {
+                    setAssistantName(e.target.value);
+                    if (assistantNameError && e.target.value.trim()) {
+                      setAssistantNameError(false);
+                    }
+                  }}
+                  className={`w-full appearance-none rounded-lg pl-8 pr-8 py-2 text-xs font-semibold focus:outline-none transition cursor-pointer ${
+                    assistantNameError && isAssistantMissing
+                      ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 text-rose-200 focus:ring-rose-500'
+                      : assistantName
+                        ? 'bg-slate-900 border border-blue-500/60 text-white focus:ring-1 focus:ring-blue-500'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 focus:ring-1 focus:ring-blue-500'
+                  }`}
+                >
+                  <option value="" className="bg-slate-900 text-slate-400">
+                    Select...
+                  </option>
+                  {shopAssistants.map(name => (
+                    <option key={name} value={name} className="bg-slate-900 text-white">
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            ) : (
+              <>
+                <input
+                  ref={assistantInputRef}
+                  id="pos-assistant-name-input"
+                  type="text"
+                  value={assistantName}
+                  onChange={e => {
+                    setAssistantName(e.target.value);
+                    if (assistantNameError && e.target.value.trim()) {
+                      setAssistantNameError(false);
+                    }
+                  }}
+                  placeholder="Jina la Muuzaji..."
+                  autoComplete="off"
+                  className={`w-full rounded-lg px-3 py-2 text-xs text-white focus:outline-none transition ${
+                    assistantNameError && isAssistantMissing
+                      ? 'bg-rose-950/30 border border-rose-500 ring-2 ring-rose-500/40 placeholder-rose-300/70 focus:ring-rose-500'
+                      : 'bg-slate-900 border border-slate-800 placeholder-slate-500 focus:ring-1 focus:ring-blue-500'
+                  }`}
+                />
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Tip: Shop Admin anaweza kuongeza Shop Assistants kwenye Shops ili uchague jina tu.
+                </p>
+              </>
+            )}
+
             {assistantNameError && isAssistantMissing && (
               <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-rose-400">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.</span>
+                <span>
+                  {shopAssistants.length > 0
+                    ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
+                    : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.'}
+                </span>
               </p>
             )}
           </div>
@@ -2845,20 +2941,27 @@ export const NewSalePOS: React.FC = () => {
               });
               return;
             }
-            if (Boolean(settings.enableSalesAssistant) && !assistantName.trim()) {
+            if (isSalesAssistantRequired && !assistantName.trim()) {
               addDraftToCart(payload.items);
               setPaymentMethod(payload.paymentMethod as PaymentMethod);
               setVoiceDraft(null);
               if (window.innerWidth < 1024) setIsMobileCartOpen(true);
               setAssistantNameError(true);
               window.setTimeout(() => {
+                assistantSelectRef.current?.focus();
                 assistantInputRef.current?.focus();
-                assistantInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                (assistantFieldRef.current || assistantSelectRef.current || assistantInputRef.current)?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
               }, 120);
               addToast({
                 type: 'error',
                 title: 'Jina la Muuzaji Linahitajika',
-                description: 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
+                description:
+                  shopAssistants.length > 0
+                    ? 'Tafadhali chagua Jina la Muuzaji kabla ya kukamilisha mauzo.'
+                    : 'Tafadhali jaza Jina la Muuzaji kabla ya kukamilisha mauzo.',
               });
               return;
             }
@@ -2913,7 +3016,7 @@ export const NewSalePOS: React.FC = () => {
                 discount: 0,
                 amountReceived: payload.items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
                 notes: 'Voice AI Sale',
-                assistantName: settings.enableSalesAssistant
+                assistantName: isSalesAssistantRequired
                   ? assistantName.trim() || undefined
                   : undefined,
               };

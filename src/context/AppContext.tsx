@@ -483,6 +483,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (cloudSettings) {
         applyCloudSettingsRow(cloudSettings);
       }
+
+      // Also refresh shop metadata (such as Shop Assistants) so sellers immediately see updates made by Shop Admin
+      try {
+        const cloudShops = await CloudflareApi.getShops();
+        if (Array.isArray(cloudShops) && cloudShops.length > 0) {
+          SyncService.applyCloudShops(cloudShops);
+          setDbState({ ...db.getState() });
+        }
+      } catch {
+        // Ignore transient shop refresh failure
+      }
     } catch {
       // Offline or transient error — keep current local settings
     }

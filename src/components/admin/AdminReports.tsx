@@ -281,13 +281,15 @@ export const AdminReports: React.FC = () => {
   const platformAdmin = isPlatformAdmin(currentUser);
   const shopAdmin = isShopAdmin(currentUser);
   const settings = dbState.settings;
-  const salesAssistantEnabled = Boolean(settings.enableSalesAssistant);
   const allShops = dbState.shops || [];
   const shops = platformAdmin
     ? allShops
     : shopAdmin
       ? getAdminManagedShops(currentUser, allShops)
       : allShops.filter((s: any) => (currentUser.assignedShopIds || []).includes(s.id));
+  const salesAssistantEnabled =
+    Boolean(settings.enableSalesAssistant) ||
+    shops.some((s: any) => Array.isArray(s.assistants) && s.assistants.length > 0);
   const visibleShopIdSet = new Set(shops.map((s: any) => s.id));
   const products = (dbState.products || []).filter(
     (p: any) => platformAdmin || (!!p.shopId && visibleShopIdSet.has(p.shopId))

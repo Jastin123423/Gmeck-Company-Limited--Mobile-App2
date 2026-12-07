@@ -16,6 +16,45 @@ function jsonResponse(data: any, status: number = 200): Response {
   });
 }
 
+async function ensureShopAssistantsColumn(db: any): Promise<void> {
+  try {
+    const info = await db.prepare('PRAGMA table_info(shops)').all();
+    const cols = (info?.results || []).map((c: any) => String(c.name || '').toLowerCase());
+    if (!cols.includes('assistants')) {
+      await db.prepare("ALTER TABLE shops ADD COLUMN assistants TEXT NOT NULL DEFAULT '[]'").run();
+    }
+  } catch {
+    // Ignore if already migrated
+  }
+}
+
+function normalizeAssistantsList(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 100) break;
+  }
+  return cleaned;
+}
+
 async function deleteShopCascade(db: any, shopId: string) {
   await db
     .prepare(
@@ -77,6 +116,7 @@ export async function onRequestGet(context: any) {
   }
 
   try {
+    await ensureShopAssistantsColumn(env.DB);
     const shop = await env.DB.prepare('SELECT * FROM shops WHERE id = ?').bind(id).first();
     if (!shop) {
       return jsonResponse({ error: 'Shop not found' }, 404);
@@ -97,6 +137,7 @@ export async function onRequestPut(context: any) {
   }
 
   try {
+    await ensureShopAssistantsColumn(env.DB);
     const body = await request.json();
     const existing = await env.DB.prepare('SELECT * FROM shops WHERE id = ?').bind(id).first();
     if (!existing) {
@@ -108,10 +149,15 @@ export async function onRequestPut(context: any) {
       return jsonResponse({ error: 'Shop name cannot be empty' }, 400);
     }
 
+    const assistantsJson =
+      body.assistants !== undefined
+        ? JSON.stringify(normalizeAssistantsList(body.assistants))
+        : existing.assistants || '[]';
+
     const now = new Date().toISOString();
     await env.DB.prepare(`
       UPDATE shops
-      SET name = ?, code = ?, description = ?, address = ?, phone = ?, status = ?, color = ?, updated_at = ?
+      SET name = ?, code = ?, description = ?, address = ?, phone = ?, status = ?, color = ?, assistants = ?, updated_at = ?
       WHERE id = ?
     `)
       .bind(
@@ -122,6 +168,7 @@ export async function onRequestPut(context: any) {
         body.phone !== undefined ? body.phone || null : existing.phone,
         body.status || existing.status || 'ACTIVE',
         body.color !== undefined ? body.color || null : existing.color,
+        assistantsJson,
         now,
         id
       )

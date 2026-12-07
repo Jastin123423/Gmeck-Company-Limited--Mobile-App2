@@ -451,6 +451,32 @@ export class SyncService {
       }
       const existing = index !== -1 ? merged[index] : undefined;
       const rawStatus = String(cloudShop.status || existing?.status || 'ACTIVE').toUpperCase();
+      let parsedAssistants: string[] | undefined;
+      if (cloudShop.assistants !== undefined && cloudShop.assistants !== null) {
+        let rawList: unknown[] = [];
+        if (Array.isArray(cloudShop.assistants)) {
+          rawList = cloudShop.assistants;
+        } else if (typeof cloudShop.assistants === 'string' && cloudShop.assistants.trim()) {
+          try {
+            const parsed = JSON.parse(cloudShop.assistants);
+            if (Array.isArray(parsed)) rawList = parsed;
+          } catch {
+            rawList = [];
+          }
+        }
+        const seen = new Set<string>();
+        parsedAssistants = [];
+        for (const item of rawList) {
+          if (typeof item !== 'string') continue;
+          const clean = item.replace(/\s+/g, ' ').trim().slice(0, 80);
+          if (!clean) continue;
+          const key = clean.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          parsedAssistants.push(clean);
+        }
+      }
+
       const shopData = {
         id: cloudShop.id,
         name: cloudShop.name ?? existing?.name ?? '',
@@ -460,6 +486,7 @@ export class SyncService {
         phone: cloudShop.phone ?? existing?.phone,
         status: (rawStatus === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE') as 'ACTIVE' | 'INACTIVE',
         color: cloudShop.color ?? existing?.color,
+        assistants: parsedAssistants !== undefined ? parsedAssistants : existing?.assistants || [],
         createdAt: cloudShop.created_at || cloudShop.createdAt || existing?.createdAt || new Date().toISOString(),
         updatedAt: cloudShop.updated_at || cloudShop.updatedAt || existing?.updatedAt || new Date().toISOString(),
       };

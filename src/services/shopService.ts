@@ -9,6 +9,23 @@ export interface ShopFilterOptions {
 }
 
 export class ShopService {
+  public static normalizeShopAssistants(names?: string[]): string[] {
+    if (!Array.isArray(names)) return [];
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const raw of names) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(trimmed);
+      if (cleaned.length >= 100) break;
+    }
+    return cleaned;
+  }
+
   public static getShops(options?: ShopFilterOptions | boolean): Shop[] {
     let all = db.getShops();
 
@@ -184,6 +201,69 @@ export class ShopService {
     return { success: true };
   }
 
+  /**
+   * Platform Admin or designated Shop Admin updates the list of Shop Assistant names for a shop.
+   * Sellers under that shop select from these names on the POS cart instead of typing manually.
+   */
+  public static setShopAssistants(
+    shopId: string,
+    assistants: string[],
+    updatedBy: User
+  ): { success: boolean; shop?: Shop; error?: string } {
+    try {
+      if (!canAccessShopAsAdmin(updatedBy, shopId)) {
+        return {
+          success: false,
+          error: 'Permission Denied: Only Platform Admin or this shop\'s Shop Admin can manage shop assistants.',
+        };
+      }
+
+      const shops = db.getShops();
+      const index = shops.findIndex(s => s.id === shopId);
+      if (index === -1) {
+        return { success: false, error: 'Shop not found.' };
+      }
+
+      const cleaned = this.normalizeShopAssistants(assistants);
+      const current = shops[index];
+      const now = new Date().toISOString();
+
+      const updatedShop: Shop = {
+        ...current,
+        assistants: cleaned,
+        updatedAt: now,
+      };
+
+      shops[index] = updatedShop;
+      db.saveShops([...shops]);
+
+      db.addAuditLog({
+        id: generateUUID(),
+        userId: updatedBy.id,
+        userName: updatedBy.name,
+        action: 'UPDATE_SHOP_ASSISTANTS',
+        details: `Updated Shop Assistants for "${updatedShop.name}" (${cleaned.length} assistant${cleaned.length === 1 ? '' : 's'})`,
+        entityType: 'SHOP',
+        entityId: updatedShop.id,
+        timestamp: now,
+      });
+
+      db.enqueueSync({
+        id: generateUUID(),
+        operation: 'UPDATE_SHOP',
+        entityType: 'SHOP',
+        entityId: updatedShop.id,
+        payload: updatedShop,
+        status: 'PENDING',
+        createdAt: now,
+      });
+
+      return { success: true, shop: updatedShop };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to update shop assistants.' };
+    }
+  }
+
   public static createShop(
     shopData: Omit<Shop, 'id' | 'createdAt' | 'updatedAt'>,
     createdBy: User
@@ -219,6 +299,7 @@ export class ShopService {
           ? shopData.code.trim().toUpperCase()
           : normalizedName.substring(0, 4).toUpperCase(),
         status: shopData.status || 'ACTIVE',
+        assistants: this.normalizeShopAssistants(shopData.assistants),
         createdAt: now,
         updatedAt: now,
       };
@@ -306,6 +387,10 @@ export class ShopService {
       const updatedShop: Shop = {
         ...current,
         ...updates,
+        assistants:
+          updates.assistants !== undefined
+            ? this.normalizeShopAssistants(updates.assistants)
+            : current.assistants || [],
         updatedAt: now,
       };
 
