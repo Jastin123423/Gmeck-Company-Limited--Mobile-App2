@@ -94,6 +94,21 @@ export class SalesService {
         };
       }
 
+      if (!Number.isFinite(itemInput.unitPrice) || itemInput.unitPrice <= 0) {
+        return {
+          success: false,
+          error: `Invalid selling price for '${product.name}'.`,
+        };
+      }
+
+      const minSellingPrice = Number(product.sellingPrice) || 0;
+      if (minSellingPrice > 0 && itemInput.unitPrice + 0.001 < minSellingPrice) {
+        return {
+          success: false,
+          error: `Cannot sell '${product.name}' below its selling price (${minSellingPrice}). You may sell at or above selling price.`,
+        };
+      }
+
       const itemTotal = itemInput.quantity * itemInput.unitPrice - (itemInput.discount || 0);
       subtotal += itemTotal;
       totalCostOfGoods += itemInput.quantity * product.purchasePrice;
@@ -133,6 +148,14 @@ export class SalesService {
       ? params.amountReceived
       : finalTotal;
 
+    if (params.paymentMethod === 'CASH' && safeAmountReceived + 0.001 < finalTotal) {
+      return {
+        success: false,
+        error: `Amount received (${safeAmountReceived}) cannot be less than total amount (${finalTotal}).`,
+      };
+    }
+
+    // Never return change even when selling/receiving above selling price
     const change = 0;
     const grossProfit = Number((finalTotal - totalCostOfGoods).toFixed(2));
 

@@ -680,14 +680,25 @@ export const NewSalePOS: React.FC = () => {
           );
         }
 
+        const minSelling = Number(product.sellingPrice) || 0;
+        let resolvedPrice = it.unitPrice ?? product.sellingPrice;
+        if (minSelling > 0 && resolvedPrice < minSelling) {
+          warnings.push(
+            `"${product.name}" cannot be sold below ${formatCurrency(minSelling, settings.currencySymbol)} — adjusted to selling price`
+          );
+          resolvedPrice = minSelling;
+        }
+
         const existingIdx = next.findIndex(c => c.product.id === product.id);
         if (existingIdx >= 0) {
           const merged = round3(qtyNum(next[existingIdx].quantity) + safeQty);
           const capped = Math.min(merged, product.currentStock);
+          const existingPrice = priceNum(next[existingIdx].unitPrice);
+          const nextPrice = it.unitPrice != null ? resolvedPrice : Math.max(existingPrice, minSelling);
           const updatedItem = {
             ...next[existingIdx],
             quantity: capped,
-            unitPrice: it.unitPrice ?? next[existingIdx].unitPrice,
+            unitPrice: nextPrice,
           };
           next.splice(existingIdx, 1);
           next.unshift(updatedItem);
@@ -695,7 +706,7 @@ export const NewSalePOS: React.FC = () => {
           next.unshift({
             product,
             quantity: round3(safeQty),
-            unitPrice: it.unitPrice ?? product.sellingPrice,
+            unitPrice: resolvedPrice,
             discount: 0,
           });
         }
@@ -839,16 +850,30 @@ export const NewSalePOS: React.FC = () => {
   };
 
   const handlePriceBlur = (productId: string) => {
+    let clampedNotice: { name: string; minPrice: number } | null = null;
     setCart(prev =>
       prev.map(i => {
         if (i.product.id !== productId) return i;
+        const minSelling = Number(i.product.sellingPrice) || 0;
         const n = priceNum(i.unitPrice);
         if (i.unitPrice === '' || n <= 0) {
-          return { ...i, unitPrice: i.product.sellingPrice };
+          return { ...i, unitPrice: minSelling };
+        }
+        if (minSelling > 0 && n + 0.001 < minSelling) {
+          clampedNotice = { name: i.product.name, minPrice: minSelling };
+          return { ...i, unitPrice: minSelling };
         }
         return { ...i, unitPrice: n };
       })
     );
+    if (clampedNotice) {
+      const { name, minPrice } = clampedNotice;
+      addToast({
+        type: 'warning',
+        title: 'Huwezi Kuuza Chini ya Bei ya Kuuzia',
+        description: `Bei ya chini ya ${name} ni ${formatCurrency(minPrice, settings.currencySymbol)}. Unaweza kuuza kwa bei hiyo au zaidi.`,
+      });
+    }
   };
 
   // ─────────────────────────────────────────────────────────────
@@ -1405,13 +1430,41 @@ export const NewSalePOS: React.FC = () => {
       return;
     }
 
-    // Accept whatever amount is written — never return change and never refuse below selling price
+    const belowSellingItem = cart.find(i => {
+      const minSelling = Number(i.product.sellingPrice) || 0;
+      return minSelling > 0 && priceNum(i.unitPrice) + 0.001 < minSelling;
+    });
+    if (belowSellingItem) {
+      addToast({
+        type: 'error',
+        title: 'Bei Chini ya Bei ya Kuuzia',
+        description: `Huwezi kuuza ${belowSellingItem.product.name} chini ya ${formatCurrency(
+          belowSellingItem.product.sellingPrice,
+          settings.currencySymbol
+        )}. Unaweza kuuza kwa bei hiyo au juu zaidi.`,
+      });
+      return;
+    }
+
+    // Never allow cash received below total; allow above selling price with NO change returned
     const tender =
       paymentMethod === 'CASH'
         ? hasWrittenTender
           ? parsedTender
           : totalAmount
         : totalAmount;
+
+    if (paymentMethod === 'CASH' && hasWrittenTender && totalAmount > 0 && tender + 0.001 < totalAmount) {
+      addToast({
+        type: 'error',
+        title: 'Pesa Iliyopokelewa Haitoshi',
+        description: `Pesa iliyopokelewa (${formatCurrency(
+          tender,
+          settings.currencySymbol
+        )}) haiwezi kuwa chini ya jumla (${formatCurrency(totalAmount, settings.currencySymbol)}).`,
+      });
+      return;
+    }
 
     setIsProcessing(true);
     setProcessingLabel('Inahakikisha intaneti...');
@@ -1756,14 +1809,17 @@ export const NewSalePOS: React.FC = () => {
           </div>
         ) : (
           cart.map(item => {
-            const referencePrice =
-              item.product.proposedSellingPrice || item.product.sellingPrice || 0;
-            const sellingRef = item.product.sellingPrice || 0;
+            const sellingRef = Number(item.product.sellingPrice) || 0;
+            const proposedRef = Number(item.product.proposedSellingPrice) || 0;
             const unitPriceNum = priceNum(item.unitPrice);
-            const isBelowReference =
+            const isBelowSellingPrice =
+              sellingRef > 0 && (unitPriceNum <= 0 || unitPriceNum + 0.001 < sellingRef);
+            const isBelowProposed =
+              !isBelowSellingPrice &&
+              proposedRef > sellingRef &&
               unitPriceNum > 0 &&
-              ((referencePrice > 0 && unitPriceNum < referencePrice) ||
-                (sellingRef > 0 && unitPriceNum < sellingRef));
+              unitPriceNum + 0.001 < proposedRef;
+            const isBelowReference = isBelowSellingPrice || isBelowProposed;
             const decimalUnit = isDecimalUnit(item.product.unit);
             const itemPhotos = getProductPhotos(item.product.id);
             const showProductCamera = isCustomerDetailsActive;
@@ -1944,12 +2000,19 @@ export const NewSalePOS: React.FC = () => {
                   </div>
                 )}
 
-                {isBelowReference && (
-                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-rose-400 bg-rose-500/10 px-2 py-1 rounded border border-rose-500/25 mt-1">
+                {isBelowSellingPrice ? (
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-rose-400 bg-rose-500/10 px-2 py-1 rounded border border-rose-500/30 mt-1">
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    <span>
+                      Huwezi kuuza chini ya bei ya kuuzia ({formatCurrency(sellingRef, settings.currencySymbol)})
+                    </span>
+                  </div>
+                ) : isBelowProposed ? (
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-2 py-1 rounded border border-amber-500/25 mt-1">
                     <AlertTriangle className="w-3 h-3 shrink-0" />
                     <span>Unauza chini ya Bei elekezi</span>
                   </div>
-                )}
+                ) : null}
               </div>
             );
           })
@@ -1970,8 +2033,19 @@ export const NewSalePOS: React.FC = () => {
           (customerFieldErrors.name && isCustomerNameMissing) ||
             (customerFieldErrors.phone && isCustomerPhoneMissing)
         );
+        const hasItemBelowSellingPrice = cart.some(i => {
+          const minSelling = Number(i.product.sellingPrice) || 0;
+          return minSelling > 0 && priceNum(i.unitPrice) + 0.001 < minSelling;
+        });
+        const isTenderBelowTotal =
+          paymentMethod === 'CASH' &&
+          hasWrittenTender &&
+          totalAmount > 0 &&
+          tenderValue + 0.001 < totalAmount;
         const hasValidItems =
           cart.length > 0 &&
+          !hasItemBelowSellingPrice &&
+          !isTenderBelowTotal &&
           cart.every(
             i =>
               qtyNum(i.quantity) >= minQtyForUnit(i.product.unit) &&
@@ -1979,11 +2053,6 @@ export const NewSalePOS: React.FC = () => {
           );
         const isCheckoutReady =
           isOnline && hasValidItems && !isAssistantMissing && !isCustomerDetailsMissing && !isProcessing;
-        const isTenderBelowTotal =
-          paymentMethod === 'CASH' &&
-          hasWrittenTender &&
-          totalAmount > 0 &&
-          tenderValue < totalAmount;
 
         return (
       <div className={`p-3 sm:p-3.5 bg-slate-950 border-t border-slate-800 space-y-2.5 safe-bottom ${isSearchingInCart ? 'hidden lg:block' : ''}`}>
@@ -2433,15 +2502,17 @@ export const NewSalePOS: React.FC = () => {
               onChange={e => setAmountReceived(e.target.value)}
               className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-sm font-mono font-bold text-white focus:outline-none focus:ring-1 ${
                 isTenderBelowTotal
-                  ? 'border-amber-500/60 focus:ring-amber-500'
+                  ? 'border-rose-500/70 focus:ring-rose-500'
                   : 'border-slate-800 focus:ring-blue-500'
               }`}
             />
 
             {isTenderBelowTotal && (
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-300 bg-amber-500/10 px-2 py-1 rounded border border-amber-500/30">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold text-rose-300 bg-rose-500/10 px-2 py-1 rounded border border-rose-500/30">
                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                <span>Pesa iliyopokelewa ipo chini ya jumla — mauzo yatakubaliwa.</span>
+                <span>
+                  Pesa iliyopokelewa haiwezi kuwa chini ya jumla ({formatCurrency(totalAmount, settings.currencySymbol)}).
+                </span>
               </div>
             )}
           </div>
@@ -2498,7 +2569,7 @@ export const NewSalePOS: React.FC = () => {
                 ? isBackdatedSale
                   ? 'bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white shadow-amber-600/25'
                   : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white shadow-blue-600/25'
-                : (assistantNameError && isAssistantMissing) || hasCustomerFieldError
+                : (assistantNameError && isAssistantMissing) || hasCustomerFieldError || hasItemBelowSellingPrice || isTenderBelowTotal
                   ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/25'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
           }`}
@@ -3003,6 +3074,24 @@ export const NewSalePOS: React.FC = () => {
                 ? await uploadCustomerPhotosToR2(customerRecordId)
                 : [];
               setProcessingLabel('Inakamilisha mauzo...');
+
+              const belowVoiceItem = payload.items.find(i => {
+                const prod = products.find(p => p.id === i.productId);
+                const minSelling = Number(prod?.sellingPrice) || 0;
+                return minSelling > 0 && i.unitPrice + 0.001 < minSelling;
+              });
+              if (belowVoiceItem) {
+                const prod = products.find(p => p.id === belowVoiceItem.productId);
+                addToast({
+                  type: 'error',
+                  title: 'Bei Chini ya Bei ya Kuuzia',
+                  description: `Huwezi kuuza ${prod?.name || 'bidhaa'} chini ya ${formatCurrency(
+                    prod?.sellingPrice || 0,
+                    settings.currencySymbol
+                  )}.`,
+                });
+                return;
+              }
 
               // Customer info is NEVER added to sale notes or All Sales Reports
               const salePayload = {
