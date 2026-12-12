@@ -27,6 +27,14 @@ import { db } from '../../db/storage';
 import { Product, Sale, SaleEditRequest } from '../../types';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import {
+  formatSaleDateHuman,
+  formatSaleDisplayDateTime,
+  getLocalYMD,
+  getSaleAccountingDate,
+  getSaleEffectiveDateObj,
+  isSaleBackdated,
+} from '../../utils/saleDate';
+import {
   formatSaleEditDetails,
   printSaleEditsReportPdf,
 } from '../../utils/saleEditsPrint';
@@ -130,6 +138,7 @@ export const AdminSales: React.FC = () => {
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [editItems, setEditItems] = useState<CartItemInput[]>([]);
   const [editReason, setEditReason] = useState('');
+  const [editSaleDate, setEditSaleDate] = useState<string>('');
   const [isEditing, setIsEditing] = useState(false);
 
   // Pending edit requests toggle
@@ -487,17 +496,32 @@ export const AdminSales: React.FC = () => {
       }))
     );
     setEditReason('');
+    setEditSaleDate(getSaleAccountingDate(sale));
   };
 
   const handleSaveEdit = () => {
     if (!editingSale || !currentUser) return;
+
+    const todayYMD = getLocalYMD();
+    if (editSaleDate && editSaleDate > todayYMD) {
+      addToast({
+        type: 'warning',
+        title: 'Invalid Date',
+        description: 'Sale date cannot be in the future.',
+      });
+      return;
+    }
+
+    const originalSaleDate = getSaleAccountingDate(editingSale);
+    const dateChanged = Boolean(editSaleDate && editSaleDate !== originalSaleDate);
 
     setIsEditing(true);
     const result = SalesService.requestSaleEdit(
       editingSale.id,
       editItems,
       editReason || 'Admin correction',
-      currentUser
+      currentUser,
+      dateChanged ? editSaleDate : undefined
     );
     setIsEditing(false);
 
@@ -507,11 +531,12 @@ export const AdminSales: React.FC = () => {
         title: result.requiresApproval ? 'Edit Request Sent' : 'Sale Edited Successfully',
         description: result.requiresApproval
           ? 'Your edit request has been sent for admin approval.'
-          : `Receipt #${editingSale.receiptNumber} updated. Stock recalculated.`,
+          : `Receipt #${editingSale.receiptNumber} updated${dateChanged ? ` — date now ${formatSaleDateHuman(editSaleDate)}` : ''}. Stock recalculated.`,
       });
       setEditingSale(null);
       setEditItems([]);
       setEditReason('');
+      setEditSaleDate('');
     } else {
       addToast({
         type: 'error',
@@ -808,7 +833,7 @@ export const AdminSales: React.FC = () => {
       const products = (sale.items || [])
         .map(i => `${i.quantity}x ${i.productName}`)
         .join('; ');
-      csv += `"${sale.receiptNumber}","${formatDateTime(sale.createdAt)}","${sale.shopName || ''}","${sale.sellerName}","${products}","${sale.paymentMethod}","${sale.status}",${sale.total},${sale.status === 'COMPLETED' ? sale.grossProfit : 0}\n`;
+      csv += `"${sale.receiptNumber}","${formatSaleDisplayDateTime(sale)}","${sale.shopName || ''}","${sale.sellerName}","${products}","${sale.paymentMethod}","${sale.status}",${sale.total},${sale.status === 'COMPLETED' ? sale.grossProfit : 0}\n`;
     });
 
     const dateTag =
@@ -816,7 +841,7 @@ export const AdminSales: React.FC = () => {
         ? effectiveStartDate === effectiveEndDate
           ? effectiveStartDate
           : `${effectiveStartDate}_to_${effectiveEndDate}`
-        : new Date().toISOString().slice(0, 10);
+        : getLocalYMD();
     const fileName = `sales_report_${activePeriodMeta.periodKey}_${selectedShopName
       .toLowerCase()
       .replace(/\s+/g, '_')}_${dateTag}.csv`;
@@ -1574,8 +1599,7 @@ export const AdminSales: React.FC = () => {
             <div className="space-y-2.5">
               {pendingRequests.map(request => {
                 const requestSale = dbState.sales.find(s => s.id === request.saleId);
-                const soldAtIso = requestSale?.createdAt;
-                const soldDateObj = soldAtIso ? new Date(soldAtIso) : null;
+                const soldDateObj = requestSale ? getSaleEffectiveDateObj(requestSale) : null;
                 const isValidSoldDate = Boolean(soldDateObj && !Number.isNaN(soldDateObj.getTime()));
 
                 let soldDayTag = '';
@@ -2053,6 +2077,8 @@ export const AdminSales: React.FC = () => {
                 <div className="md:hidden divide-y divide-slate-800/80">
                   {visibleSales.map(sale => {
                     const isVoided = sale.status === 'VOIDED';
+                    const saleAccountingYMD = getSaleAccountingDate(sale);
+                    const backdated = isSaleBackdated(sale);
 
                     return (
                       <div
@@ -2074,9 +2100,16 @@ export const AdminSales: React.FC = () => {
                               >
                                 {sale.status}
                               </span>
+                              {backdated && (
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  Backdated
+                                </span>
+                              )}
                             </div>
                             <p className="text-[10px] font-mono text-slate-400 mt-0.5">
-                              {formatDateTime(sale.createdAt)}
+                              {backdated
+                                ? `Sold: ${formatSaleDateHuman(saleAccountingYMD)} • Recorded ${formatDateTime(sale.createdAt)}`
+                                : formatDateTime(sale.createdAt)}
                             </p>
                           </div>
 
@@ -2183,6 +2216,8 @@ export const AdminSales: React.FC = () => {
                     <tbody className="divide-y divide-slate-800/60">
                       {visibleSales.map(sale => {
                         const isVoided = sale.status === 'VOIDED';
+                        const saleAccountingYMD = getSaleAccountingDate(sale);
+                        const backdated = isSaleBackdated(sale);
 
                         return (
                           <tr
@@ -2195,7 +2230,21 @@ export const AdminSales: React.FC = () => {
                               {sale.receiptNumber}
                             </td>
                             <td className="py-3 px-4 text-slate-400">
-                              {formatDateTime(sale.createdAt)}
+                              {backdated ? (
+                                <div>
+                                  <div className="font-mono text-slate-200 text-xs flex items-center gap-1.5">
+                                    <span>{formatSaleDateHuman(saleAccountingYMD)}</span>
+                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                      Backdated
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    Recorded: {formatDateTime(sale.createdAt)}
+                                  </div>
+                                </div>
+                              ) : (
+                                formatDateTime(sale.createdAt)
+                              )}
                             </td>
                             <td className="py-3 px-4">
                               <span className="px-2 py-0.5 rounded bg-blue-950/70 text-blue-300 border border-blue-800/50 text-[10px] font-semibold">
@@ -2397,6 +2446,26 @@ export const AdminSales: React.FC = () => {
             </div>
 
             <div className="space-y-3 mb-4">
+              {isAdmin && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Sale Date
+                  </label>
+                  <input
+                    type="date"
+                    max={getLocalYMD()}
+                    value={editSaleDate}
+                    onChange={e => setEditSaleDate(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2.5 text-white text-xs"
+                  />
+                  {editSaleDate && editingSale && editSaleDate !== getSaleAccountingDate(editingSale) && (
+                    <p className="text-[11px] text-amber-300 mt-1">
+                      This sale will move to <strong>{formatSaleDateHuman(editSaleDate)}</strong>.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-medium mb-1">
                   Edit Reason (Optional)

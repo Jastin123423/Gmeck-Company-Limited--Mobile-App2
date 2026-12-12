@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ReportService } from '../../services/reportService';
-import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { formatCurrency } from '../../utils/formatters';
+import { formatSaleDisplayDateTime } from '../../utils/saleDate';
 
 export const SellerDashboard: React.FC = () => {
   const { currentUser, setActiveTab, showReceipt, sellerColor, dbState } = useApp();
@@ -168,7 +169,7 @@ export const SellerDashboard: React.FC = () => {
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-[11px] text-slate-400">{formatDateTime(sale.createdAt)}</span>
+                    <span className="text-[11px] text-slate-400">{formatSaleDisplayDateTime(sale)}</span>
                     <span className="text-[11px] text-slate-300 font-medium">{(sale.items || []).length} item(s)</span>
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-900">
@@ -203,7 +204,7 @@ export const SellerDashboard: React.FC = () => {
                   {(summary.recentSales || []).map(sale => (
                     <tr key={sale.id} className="hover:bg-slate-850/60 transition">
                       <td className="py-3 font-mono font-medium text-white">{sale.receiptNumber}</td>
-                      <td className="py-3 text-slate-400">{formatDateTime(sale.createdAt)}</td>
+                      <td className="py-3 text-slate-400">{formatSaleDisplayDateTime(sale)}</td>
                       <td className="py-3 text-slate-300">{(sale.items || []).length} item(s)</td>
                       <td className="py-3">
                         <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-medium uppercase">

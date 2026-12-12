@@ -1,7 +1,10 @@
 // src/services/syncService.ts
 import { db } from '../db/storage';
 import { SaleEditRequest, SyncQueueItem, User } from '../types';
+import { extractSaleDateYMD } from '../utils/saleDate';
 import { CloudflareApi } from './cloudflareApi';
+
+const SALE_DATE_BACKFILL_KEY = 'omnibiz_saledate_backfill_v1';
 
 export type SyncState = 'OFFLINE_LOCAL' | 'PENDING_SYNC' | 'SYNCING' | 'SYNCED';
 
@@ -311,20 +314,30 @@ export class SyncService {
       }
 
       // ───────────────────────────────────────────────────────────
-      // 2. PULL (only if push fully succeeded OR forced/local changes)
+      // 2. PULL (only if push fully succeeded OR forced/local changes
+      //    OR one-time saleDate backfill needed for previously synced PC sales)
       // ───────────────────────────────────────────────────────────
+      const needsSaleDateBackfill = !localStorage.getItem(SALE_DATE_BACKFILL_KEY);
       const canPull =
-        pushSuccess && (force || pendingBefore > 0 || this.hasLocalChanges);
+        pushSuccess &&
+        (force || pendingBefore > 0 || this.hasLocalChanges || needsSaleDateBackfill);
 
       if (canPull) {
         const pullResult = await CloudflareApi.pullSync(
-          force ? undefined : this.lastSyncedAt || undefined
+          force || needsSaleDateBackfill ? undefined : this.lastSyncedAt || undefined
         );
 
         if (pullResult.success && pullResult.data) {
           this.applyCloudData(pullResult.data);
           this.lastSyncedAt = new Date().toISOString();
           localStorage.setItem('omnibiz_last_synced_at', this.lastSyncedAt);
+          if (needsSaleDateBackfill) {
+            try {
+              localStorage.setItem(SALE_DATE_BACKFILL_KEY, '1');
+            } catch {
+              // ignore storage quota errors
+            }
+          }
         }
       }
 
@@ -778,6 +791,7 @@ export class SyncService {
 
       cloudData.sales.forEach((cloudSale: any) => {
         const index = mergedSales.findIndex(s => s.id === cloudSale.id);
+        const existingSale = index !== -1 ? mergedSales[index] : undefined;
 
         const saleItems = (cloudData.saleItems || [])
           .filter((item: any) => item.sale_id === cloudSale.id)
@@ -797,6 +811,11 @@ export class SyncService {
             referenceType: item.reference_type ?? undefined,
           }));
 
+        const resolvedSaleDate =
+          extractSaleDateYMD(cloudSale.sale_date ?? cloudSale.saleDate) ||
+          existingSale?.saleDate ||
+          undefined;
+
         const saleData = {
           id: cloudSale.id,
           receiptNumber: cloudSale.receipt_number,
@@ -815,15 +834,19 @@ export class SyncService {
           amountReceived: cloudSale.amount_received,
           change: cloudSale.change,
           status: cloudSale.status,
+          voidReason: cloudSale.void_reason ?? existingSale?.voidReason,
+          voidedAt: cloudSale.voided_at ?? existingSale?.voidedAt,
+          voidedBy: cloudSale.voided_by ?? existingSale?.voidedBy,
           notes: cloudSale.notes,
+          saleDate: resolvedSaleDate,
           createdAt: cloudSale.created_at,
-          items: saleItems,
+          items: saleItems.length > 0 ? saleItems : existingSale?.items || [],
         };
 
         if (index === -1) {
           mergedSales.push(saleData);
         } else {
-          mergedSales[index] = { ...mergedSales[index], ...saleData };
+          mergedSales[index] = { ...existingSale, ...saleData };
         }
       });
 
@@ -980,33 +1003,64 @@ export class SyncService {
       db.saveExpenses(mergedExpenses);
     }
 
-    // Apply debts
+    // Apply debts (including installment payments from debt_payments table)
     if (cloudData.debts && cloudData.debts.length > 0) {
       const localDebts = db.getDebts();
       const mergedDebts = [...localDebts];
 
+      const paymentsByDebtId = new Map<string, any[]>();
+      if (Array.isArray(cloudData.debtPayments)) {
+        cloudData.debtPayments.forEach((rawPay: any) => {
+          const dId = rawPay.debt_id || rawPay.debtId;
+          if (!dId) return;
+          const mapped = {
+            id: rawPay.id,
+            debtId: dId,
+            amount: Number(rawPay.amount) || 0,
+            paymentDate: rawPay.payment_date || rawPay.paymentDate || (rawPay.created_at || '').slice(0, 10),
+            paymentMethod: rawPay.payment_method || rawPay.paymentMethod || 'CASH',
+            paidByUserId: rawPay.paid_by_user_id || rawPay.paidByUserId || '',
+            paidByName: rawPay.paid_by_name || rawPay.paidByName || '',
+            notes: rawPay.notes || undefined,
+            remainingAfter: Number(rawPay.remaining_after ?? rawPay.remainingAfter ?? 0),
+            createdAt: rawPay.created_at || rawPay.createdAt || new Date().toISOString(),
+          };
+          const list = paymentsByDebtId.get(dId) || [];
+          list.push(mapped);
+          paymentsByDebtId.set(dId, list);
+        });
+      }
+
       cloudData.debts.forEach((cloudDebt: any) => {
         const index = mergedDebts.findIndex(d => d.id === cloudDebt.id);
+        const cloudPayments = paymentsByDebtId.get(cloudDebt.id);
+        const existingPayments = index !== -1 ? mergedDebts[index].payments || [] : [];
+        const mergedPayments =
+          cloudPayments && cloudPayments.length > 0 ? cloudPayments : existingPayments;
+
         const debtData = {
           id: cloudDebt.id,
           type: cloudDebt.type,
           debtorName: cloudDebt.debtor_name,
           productDescription: cloudDebt.product_description,
-          amount: cloudDebt.amount,
-          paidAmount: cloudDebt.paid_amount,
-          remainingAmount: cloudDebt.remaining_amount,
-          payments: [],
-          dueDate: cloudDebt.due_date,
-          contact: cloudDebt.contact,
-          notes: cloudDebt.notes,
+          amount: Number(cloudDebt.amount) || 0,
+          paidAmount: Number(cloudDebt.paid_amount) || 0,
+          remainingAmount:
+            cloudDebt.remaining_amount !== undefined && cloudDebt.remaining_amount !== null
+              ? Number(cloudDebt.remaining_amount)
+              : Math.max(0, (Number(cloudDebt.amount) || 0) - (Number(cloudDebt.paid_amount) || 0)),
+          payments: mergedPayments,
+          dueDate: cloudDebt.due_date || undefined,
+          contact: cloudDebt.contact || undefined,
+          notes: cloudDebt.notes || undefined,
           status: cloudDebt.status,
-          paidAt: cloudDebt.paid_at,
-          paidByUserId: cloudDebt.paid_by_user_id,
-          paidByName: cloudDebt.paid_by_name,
-          paymentNotes: cloudDebt.payment_notes,
+          paidAt: cloudDebt.paid_at || undefined,
+          paidByUserId: cloudDebt.paid_by_user_id || undefined,
+          paidByName: cloudDebt.paid_by_name || undefined,
+          paymentNotes: cloudDebt.payment_notes || undefined,
           createdByUserId: cloudDebt.created_by_user_id,
           createdByName: cloudDebt.created_by_name,
-          shopId: cloudDebt.shop_id,
+          shopId: cloudDebt.shop_id || undefined,
           createdAt: cloudDebt.created_at,
           updatedAt: cloudDebt.updated_at,
         };
@@ -1093,6 +1147,18 @@ export class SyncService {
           requestedByName: cloudRequest.requested_by_name,
           originalValues: parsedOriginalValues,
           newValues: parsedNewValues,
+          originalSaleDate:
+            extractSaleDateYMD(
+              cloudRequest.original_sale_date ??
+                cloudRequest.originalSaleDate ??
+                parsedOriginalValues?.saleDate
+            ) || undefined,
+          newSaleDate:
+            extractSaleDateYMD(
+              cloudRequest.new_sale_date ??
+                cloudRequest.newSaleDate ??
+                parsedNewValues?.saleDate
+            ) || undefined,
           reason: cloudRequest.reason,
           status: cloudRequest.status,
           reviewedByUserId: cloudRequest.reviewed_by_user_id,

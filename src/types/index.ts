@@ -245,6 +245,7 @@ export interface Sale {
   voidedAt?: string;
   voidedBy?: string;
   notes?: string;
+  saleDate?: string; // Accounting date YYYY-MM-DD (used for backdated sales across PC & Mobile)
   createdAt: string;
   items: SaleItem[];
 }
@@ -267,6 +268,7 @@ export interface SaleEditRequest {
     costOfGoods: number;
     amountReceived: number;
     change: number;
+    saleDate?: string;
   };
   newValues: {
     items: SaleItem[];
@@ -276,7 +278,10 @@ export interface SaleEditRequest {
     costOfGoods: number;
     amountReceived: number;
     change: number;
+    saleDate?: string;
   };
+  originalSaleDate?: string;
+  newSaleDate?: string;
   reason: string;
   status: SaleEditRequestStatus;
   reviewedByUserId?: string;

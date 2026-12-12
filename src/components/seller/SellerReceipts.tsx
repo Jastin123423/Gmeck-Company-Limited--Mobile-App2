@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Search, Receipt, Printer, ArrowRight, CheckCircle2, Calendar } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { SalesService } from '../../services/salesService';
-import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { formatCurrency } from '../../utils/formatters';
+import { formatSaleDisplayDateTime } from '../../utils/saleDate';
 
 type DatePreset = 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
 
@@ -181,7 +182,7 @@ export const SellerReceipts: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                {formatDateTime(searchedSale.createdAt)} •{' '}
+                {formatSaleDisplayDateTime(searchedSale)} •{' '}
                 {(searchedSale.items || []).length} items • {searchedSale.paymentMethod}
               </p>
               <p className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
@@ -277,7 +278,7 @@ export const SellerReceipts: React.FC = () => {
                     {sale.receiptNumber}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
-                    {formatDateTime(sale.createdAt)} • {(sale.items || []).length} items
+                    {formatSaleDisplayDateTime(sale)} • {(sale.items || []).length} items
                   </div>
                   <div className="font-mono font-bold text-xs text-emerald-400 mt-1">
                     {formatCurrency(sale.total, settings.currencySymbol)} ({sale.paymentMethod})

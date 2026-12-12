@@ -12,15 +12,21 @@ import {
   ArrowRight,
   Shield,
   CreditCard,
+  Wallet,
+  EyeOff,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ReportService } from '../../services/reportService';
-import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { DebtService } from '../../services/debtService';
+import { formatCurrency } from '../../utils/formatters';
 import { getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../../utils/permissions';
+import { formatSaleDisplayDateTime, getLocalYMD } from '../../utils/saleDate';
+import { useBrowserHideDashboard } from '../../utils/dashboardVisibility';
 
 export const AdminDashboard: React.FC = () => {
   const { currentUser, dbState, setActiveTab, showReceipt, selectedShopId, currentShop } = useApp();
   const [timeFilter, setTimeFilter] = useState<'today' | 'week' | 'month' | 'all'>('today');
+  const [isDashboardHidden] = useBrowserHideDashboard();
 
   if (!currentUser || !hasAdminAccess(currentUser)) return null;
 
@@ -46,20 +52,21 @@ export const AdminDashboard: React.FC = () => {
 
   const settings = dbState.settings;
 
-  // Compute date range based on filter
+  // Compute date range based on filter (strict local calendar days)
   const dateRange = useMemo(() => {
     const now = new Date();
+    const todayStr = getLocalYMD(now);
     if (timeFilter === 'today') {
-      const todayStr = now.toISOString().slice(0, 10);
       return { from: todayStr, to: todayStr };
     }
     if (timeFilter === 'week') {
-      const past = new Date(now.getTime() - 7 * 86400000);
-      return { from: past.toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
+      const past = new Date(now);
+      past.setDate(past.getDate() - 6);
+      return { from: getLocalYMD(past), to: todayStr };
     }
     if (timeFilter === 'month') {
       const past = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { from: past.toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
+      return { from: getLocalYMD(past), to: todayStr };
     }
     return {};
   }, [timeFilter]);
@@ -71,6 +78,67 @@ export const AdminDashboard: React.FC = () => {
       currentUser
     );
   }, [dateRange, effectiveShopId, currentUser, dbState]);
+
+  // Supplier Balance Owed (Wanatudai) matching Supplier List & Debt Management
+  const supplierDebtSummary = useMemo(() => {
+    const matchesScope = (shopId?: string) => {
+      if (!platformAdmin && shopId && !managedShopIds.includes(shopId)) return false;
+      if (effectiveShopId && effectiveShopId !== 'ALL') {
+        return shopId === effectiveShopId;
+      }
+      return true;
+    };
+
+    const allDebts = DebtService.getAllDebts(currentUser);
+    const coveredPurchaseIds = new Set<string>();
+    const suppliersWithDebt = new Set<string>();
+    let totalOwed = 0;
+
+    for (const d of allDebts) {
+      if (d.type !== 'THEY_DEMAND') continue;
+      if (!matchesScope(d.shopId)) continue;
+
+      const linkedPid = DebtService.extractPurchaseIdFromDebt(d);
+      if (linkedPid) coveredPurchaseIds.add(linkedPid);
+
+      if (d.status === 'PAID' || d.status === 'CANCELLED' || d.status === 'ARCHIVED') continue;
+
+      const remaining = Math.max(
+        0,
+        d.remainingAmount !== undefined
+          ? Number(d.remainingAmount)
+          : Number(d.amount || 0) - Number(d.paidAmount || 0)
+      );
+
+      if (remaining > 0) {
+        totalOwed += remaining;
+        const supName = (d.debtorName || '').trim().toLowerCase();
+        if (supName) {
+          suppliersWithDebt.add(`${d.shopId || ''}::${supName}`);
+        }
+      }
+    }
+
+    for (const p of dbState.purchases || []) {
+      if (p.paymentStatus === 'PAID') continue;
+      if (coveredPurchaseIds.has(p.id)) continue;
+      if (!matchesScope(p.shopId)) continue;
+
+      const amt = Math.max(0, Number(p.totalAmount) || 0);
+      if (amt > 0) {
+        totalOwed += amt;
+        const supName = (p.supplierName || '').trim().toLowerCase();
+        if (supName && supName !== 'walk-in supplier') {
+          suppliersWithDebt.add(`${p.shopId || ''}::${supName}`);
+        }
+      }
+    }
+
+    return {
+      totalOwed: Number(totalOwed.toFixed(2)),
+      suppliersWithDebtCount: suppliersWithDebt.size,
+    };
+  }, [currentUser, dbState.debts, dbState.purchases, effectiveShopId, platformAdmin, managedShopIds]);
 
   // Inventory stats filtered by managed shops and selected shop
   const lowStockProducts = (dbState.products || []).filter(
@@ -108,30 +176,46 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Date Filters */}
-        <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold overflow-x-auto max-w-full">
-          {[
-            { id: 'today', label: 'Today' },
-            { id: 'week', label: 'Last 7 Days' },
-            { id: 'month', label: 'This Month' },
-            { id: 'all', label: 'All Time' },
-          ].map(f => (
-            <button
-              key={f.id}
-              onClick={() => setTimeFilter(f.id as any)}
-              className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap ${
-                timeFilter === f.id
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+        {!isDashboardHidden && (
+          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold overflow-x-auto max-w-full">
+            {[
+              { id: 'today', label: 'Today' },
+              { id: 'week', label: 'Last 7 Days' },
+              { id: 'month', label: 'This Month' },
+              { id: 'all', label: 'All Time' },
+            ].map(f => (
+              <button
+                key={f.id}
+                onClick={() => setTimeFilter(f.id as any)}
+                className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap ${
+                  timeFilter === f.id
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
+      {isDashboardHidden ? (
+        <div
+          id="dashboard-hidden-placeholder"
+          className="max-w-lg mx-auto my-12 bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 text-center shadow-xl"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center mx-auto mb-4">
+            <EyeOff className="w-7 h-7" />
+          </div>
+          <h3 className="text-base sm:text-lg font-bold text-white">
+            Dashboard Data Hidden
+          </h3>
+        </div>
+      ) : (
+        <>
       {/* Main KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
         {/* Gross Sales */}
         <div className="p-4 bg-slate-900 border border-slate-800 rounded-xl">
           <div className="flex items-center justify-between text-slate-400 mb-2">
@@ -191,6 +275,31 @@ export const AdminDashboard: React.FC = () => {
             Net Margin: {summary.netMarginPercent}%
           </div>
         </div>
+
+        {/* Balance Owed (Wanatudai) */}
+        <button
+          type="button"
+          id="dashboard-balance-owed-card"
+          onClick={() => setActiveTab('debts')}
+          className="p-4 bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-xl text-left transition"
+        >
+          <div className="flex items-center justify-between text-slate-400 mb-2 gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">Balance Owed (Wanatudai)</span>
+            <Wallet className="w-4 h-4 text-amber-400 shrink-0" />
+          </div>
+          <div
+            className={`text-2xl font-bold font-mono ${
+              supplierDebtSummary.totalOwed > 0 ? 'text-amber-300' : 'text-emerald-300'
+            }`}
+          >
+            {formatCurrency(supplierDebtSummary.totalOwed, settings.currencySymbol)}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {supplierDebtSummary.suppliersWithDebtCount > 0
+              ? `${supplierDebtSummary.suppliersWithDebtCount} supplier(s) on credit`
+              : 'All suppliers settled'}
+          </div>
+        </button>
       </div>
 
       {/* Low Stock Warning Box */}
@@ -343,7 +452,7 @@ export const AdminDashboard: React.FC = () => {
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="font-mono font-bold text-white">{sale.receiptNumber}</div>
-                      <div className="text-[11px] text-slate-400">{formatDateTime(sale.createdAt)}</div>
+                      <div className="text-[11px] text-slate-400">{formatSaleDisplayDateTime(sale)}</div>
                     </div>
                     <div className="text-right">
                       <div className="font-mono font-bold text-white">
@@ -403,7 +512,7 @@ export const AdminDashboard: React.FC = () => {
                         <div>{sale.receiptNumber}</div>
                       </td>
                       <td className="py-3 text-slate-400 whitespace-nowrap">
-                        {formatDateTime(sale.createdAt)}
+                        {formatSaleDisplayDateTime(sale)}
                       </td>
                       <td className="py-3 max-w-xs">
                         <div className="flex flex-wrap gap-1">
@@ -453,6 +562,8 @@ export const AdminDashboard: React.FC = () => {
           </>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

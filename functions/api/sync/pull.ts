@@ -86,19 +86,27 @@ export async function onRequestGet(context: any) {
     state.productImages = productImagesResult.results;
 
     // ═══════════════════════════════════════════════════════
-    // SALES — filtered by updated_at (so approved edits re-sync)
+    // SALES — filtered by updated_at (so approved edits & backdated sales re-sync)
     // ═══════════════════════════════════════════════════════
-    const salesResult = await env.DB.prepare(
-      'SELECT * FROM sales WHERE updated_at > ?'
-    ).bind(since).all();
-    state.sales = salesResult.results;
+    const salesResult = hasSince
+      ? await env.DB.prepare(
+          "SELECT * FROM sales WHERE updated_at > ? OR created_at > ? OR updated_at IS NULL OR updated_at = ''"
+        )
+          .bind(since, since)
+          .all()
+      : await env.DB.prepare('SELECT * FROM sales ORDER BY created_at DESC').all();
+    state.sales = salesResult.results || [];
 
-    const saleItemsResult = await env.DB.prepare(`
-      SELECT si.* FROM sale_items si
-      JOIN sales s ON si.sale_id = s.id
-      WHERE s.updated_at > ?
-    `).bind(since).all();
-    state.saleItems = saleItemsResult.results;
+    const saleItemsResult = hasSince
+      ? await env.DB.prepare(`
+          SELECT si.* FROM sale_items si
+          JOIN sales s ON si.sale_id = s.id
+          WHERE s.updated_at > ? OR s.created_at > ? OR s.updated_at IS NULL OR s.updated_at = ''
+        `)
+          .bind(since, since)
+          .all()
+      : await env.DB.prepare('SELECT * FROM sale_items').all();
+    state.saleItems = saleItemsResult.results || [];
 
     // ═══════════════════════════════════════════════════════
     // SAFETY NET: also include sales that have an APPROVED

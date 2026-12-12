@@ -39,6 +39,14 @@ import {
 
 const PAGE_SIZE = 10;
 
+const getTodayLocalDate = (): string => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 export const DebtManagement: React.FC = () => {
   const { currentUser, dbState, addToast, currentShop, selectedShopId, availableShops } = useApp();
   const settings = dbState.settings;
@@ -87,7 +95,7 @@ export const DebtManagement: React.FC = () => {
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('CASH');
   const [paymentNote, setPaymentNote] = useState('');
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentDate, setPaymentDate] = useState(getTodayLocalDate());
 
   // Compute live debts
   const debts = useMemo(() => {
@@ -252,7 +260,7 @@ export const DebtManagement: React.FC = () => {
     setPaymentAmountInput(remaining > 0 ? remaining.toString() : debt.amount.toString());
     setPaymentMethod('CASH');
     setPaymentNote('');
-    setPaymentDate(new Date().toISOString().slice(0, 10));
+    setPaymentDate(getTodayLocalDate());
   };
 
   // Handle Form Submit
@@ -398,6 +406,9 @@ export const DebtManagement: React.FC = () => {
     if (res.success && res.debt) {
       const remainingAfter = res.debt.remainingAmount ?? 0;
       const isComplete = remainingAfter <= 0;
+      const settledMsg = res.settledPurchase
+        ? ` Purchase ${res.settledPurchase.purchaseNumber} imebadilishwa kuwa Paid in Full.`
+        : '';
 
       addToast({
         type: 'success',
@@ -406,7 +417,7 @@ export const DebtManagement: React.FC = () => {
           ? `Deni la ${payingDebt.debtorName} limelipwa kikamilifu (${formatCurrency(
               payingDebt.amount,
               settings.currencySymbol
-            )}).`
+            )}).${settledMsg}`
           : `Imelipwa ${formatCurrency(paymentAmt, settings.currencySymbol)}. Baki iliyobaki: ${formatCurrency(
               remainingAfter,
               settings.currencySymbol
@@ -489,6 +500,11 @@ export const DebtManagement: React.FC = () => {
               <h4 className="font-bold text-xs text-white truncate">
                 {debt.debtorName}
               </h4>
+              {debt.type === 'THEY_DEMAND' && DebtService.extractPurchaseIdFromDebt(debt) && (
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] font-bold">
+                  Purchase Linked
+                </span>
+              )}
               {debt.shopId && (() => {
                 const shopName = dbState.shops.find(s => s.id === debt.shopId)?.name;
                 if (!shopName) return null;
@@ -655,6 +671,231 @@ export const DebtManagement: React.FC = () => {
     );
   };
 
+  // ─────────────────────────────────────────────────────────────
+  // DESKTOP TABLE ROW RENDERER (matches PC layout on md+)
+  // ─────────────────────────────────────────────────────────────
+  const renderDebtRow = (debt: DebtRecord) => {
+    const isPaid = debt.status === 'PAID';
+    const isPartiallyPaid = debt.status === 'PARTIALLY_PAID';
+    const isOverdue = debt.status === 'OVERDUE';
+    const isDueToday = debt.status === 'DUE_TODAY';
+    const overdueDays = isOverdue ? DebtService.getOverdueDays(debt.dueDate) : 0;
+    const paidAmount = debt.paidAmount || (isPaid ? debt.amount : 0);
+    const remainingAmount =
+      debt.remainingAmount !== undefined
+        ? debt.remainingAmount
+        : isPaid
+        ? 0
+        : Math.max(0, debt.amount - paidAmount);
+    const paymentsCount = debt.payments?.length || (paidAmount > 0 ? 1 : 0);
+    const shopName = debt.shopId ? dbState.shops.find(s => s.id === debt.shopId)?.name : undefined;
+
+    return (
+      <tr
+        key={debt.id}
+        className={`hover:bg-slate-800/30 transition ${
+          isOverdue && !isPaid ? 'bg-rose-950/10' : ''
+        }`}
+      >
+        {/* Type */}
+        <td className="py-3.5 px-4 whitespace-nowrap">
+          {debt.type === 'WE_DEMAND' ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-semibold">
+              <ArrowDownLeft className="w-3 h-3" /> Tunadai
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-semibold">
+              <ArrowUpRight className="w-3 h-3" /> Wanatudai
+            </span>
+          )}
+        </td>
+
+        {/* Debtor Name */}
+        <td className="py-3.5 px-4 font-semibold text-white">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span>{debt.debtorName}</span>
+            {debt.type === 'THEY_DEMAND' && DebtService.extractPurchaseIdFromDebt(debt) && (
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] font-bold">
+                Purchase Linked
+              </span>
+            )}
+            {shopName && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-950/70 text-blue-300 border border-blue-800/40 text-[9px] font-medium">
+                🏪 {shopName}
+              </span>
+            )}
+          </div>
+          {debt.contact && (
+            <div className="flex items-center gap-1 font-mono text-[11px] text-slate-400 font-normal mt-0.5">
+              <Phone className="w-3 h-3 text-slate-500" />
+              <span>{debt.contact}</span>
+            </div>
+          )}
+        </td>
+
+        {/* Product / Description */}
+        <td className="py-3.5 px-4 text-slate-300">
+          <div className="font-medium max-w-xs truncate">
+            {debt.productDescription || '—'}
+          </div>
+          {debt.notes && (
+            <div className="text-[10px] text-slate-500 truncate max-w-xs">{debt.notes}</div>
+          )}
+        </td>
+
+        {/* Total */}
+        <td className="py-3.5 px-4 font-mono font-semibold text-slate-300 whitespace-nowrap">
+          {formatCurrency(debt.amount, settings.currencySymbol)}
+        </td>
+
+        {/* Paid */}
+        <td className="py-3.5 px-4 font-mono whitespace-nowrap">
+          <span className={paidAmount > 0 ? 'text-emerald-400 font-bold' : 'text-slate-500'}>
+            {formatCurrency(paidAmount, settings.currencySymbol)}
+          </span>
+          {paymentsCount > 1 && (
+            <button
+              onClick={() => setViewingHistoryDebt(debt)}
+              className="block text-[10px] text-blue-400 hover:underline mt-0.5 font-sans"
+            >
+              ({paymentsCount} awamu)
+            </button>
+          )}
+        </td>
+
+        {/* Remaining */}
+        <td className="py-3.5 px-4 font-mono font-bold text-sm whitespace-nowrap">
+          {remainingAmount <= 0 ? (
+            <span className="text-emerald-400 text-xs flex items-center gap-1">
+              <Check className="w-3.5 h-3.5" /> 0 (Hakuna Deni)
+            </span>
+          ) : (
+            <span
+              className={
+                debt.type === 'WE_DEMAND'
+                  ? 'text-emerald-300 font-extrabold'
+                  : 'text-amber-300 font-extrabold'
+              }
+            >
+              {formatCurrency(remainingAmount, settings.currencySymbol)}
+            </span>
+          )}
+        </td>
+
+        {/* Due Date */}
+        <td className="py-3.5 px-4 whitespace-nowrap">
+          {debt.dueDate ? (
+            <div>
+              <div className="font-mono text-slate-300">{formatDate(debt.dueDate)}</div>
+              {isOverdue && !isPaid && (
+                <div className="text-[10px] font-semibold text-rose-400 flex items-center gap-1 mt-0.5">
+                  <AlertTriangle className="w-3 h-3" /> Zimepita siku {overdueDays}
+                </div>
+              )}
+              {isDueToday && !isPaid && (
+                <div className="text-[10px] font-semibold text-amber-400 flex items-center gap-1 mt-0.5">
+                  <Clock className="w-3 h-3" /> Inatakiwa leo
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-slate-500">Haina tarehe</span>
+          )}
+        </td>
+
+        {/* Status */}
+        <td className="py-3.5 px-4 whitespace-nowrap">
+          {isPaid ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-700/80 text-[10px] font-bold">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Imelipwa Kamili
+            </span>
+          ) : isPartiallyPaid ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-950/80 text-blue-300 border border-blue-700/80 text-[10px] font-bold">
+              <Clock className="w-3 h-3 text-blue-400" /> Imelipwa Sehemu
+            </span>
+          ) : isOverdue ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-800 text-[10px] font-semibold">
+              <AlertTriangle className="w-3 h-3" /> Imechelewa
+            </span>
+          ) : isDueToday ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-800 text-[10px] font-semibold">
+              <Clock className="w-3 h-3" /> Inatakiwa Leo
+            </span>
+          ) : (
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold">
+              Inasubiri (Pending)
+            </span>
+          )}
+        </td>
+
+        {/* Actions */}
+        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+          <div className="flex items-center justify-end gap-1.5">
+            {!isPaid && (
+              <button
+                onClick={() => openPaymentModal(debt)}
+                className={`px-2.5 py-1.5 rounded text-white font-bold text-xs flex items-center gap-1 shadow-sm transition ${
+                  debt.type === 'WE_DEMAND'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-amber-600 hover:bg-amber-500'
+                }`}
+                title="Weka malipo ya deni hili"
+              >
+                <DollarSign className="w-3.5 h-3.5" />
+                <span>Lipa</span>
+              </button>
+            )}
+
+            {debt.payments && debt.payments.length > 0 && (
+              <button
+                onClick={() => setViewingHistoryDebt(debt)}
+                className="p-1.5 rounded hover:bg-slate-800 text-blue-400 hover:text-blue-300 transition"
+                title="Angalia Historia ya Malipo"
+              >
+                <History className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              onClick={() => openEditModal(debt)}
+              className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition"
+              title="Hariri rekodi"
+            >
+              <Edit2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={() => setDeletingDebt(debt)}
+              className="p-1.5 rounded hover:bg-rose-900/40 text-slate-400 hover:text-rose-400 transition"
+              title="Futa rekodi"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  // ─────────────────────────────────────────────────────────────
+  // TABLE HEADER (shared on md+)
+  // ─────────────────────────────────────────────────────────────
+  const renderTableHead = () => (
+    <thead>
+      <tr className="border-b border-slate-800 bg-slate-950/80 text-slate-400 font-semibold uppercase text-[10px] tracking-wider">
+        <th className="py-3 px-4">Aina</th>
+        <th className="py-3 px-4">Mteja / Mtoa Huduma</th>
+        <th className="py-3 px-4">Bidhaa / Maelezo</th>
+        <th className="py-3 px-4">Jumla ya Deni</th>
+        <th className="py-3 px-4">Kiasi Kilicholipwa</th>
+        <th className="py-3 px-4">Salio Lililobaki (Remained)</th>
+        <th className="py-3 px-4">Tarehe ya Kulipa</th>
+        <th className="py-3 px-4">Hali (Status)</th>
+        <th className="py-3 px-4 text-right">Vitendo (Actions)</th>
+      </tr>
+    </thead>
+  );
+
   return (
     <div
       id="debt-management-page"
@@ -699,7 +940,7 @@ export const DebtManagement: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-24">
         {/* SUMMARY KPI CARDS */}
-        <div className="grid grid-cols-1 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* TUNADAI */}
           <div className="bg-slate-900/80 border border-emerald-500/30 rounded-xl p-4 shadow-sm">
             <div className="flex items-center justify-between mb-3">
@@ -712,7 +953,7 @@ export const DebtManagement: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
                 <div className="text-[10px] text-slate-400 font-medium uppercase">
                   Kinachodaiwa
@@ -769,7 +1010,7 @@ export const DebtManagement: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
                 <div className="text-[10px] text-slate-400 font-medium uppercase">
                   Wanachotudai
@@ -952,8 +1193,16 @@ export const DebtManagement: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="divide-y divide-slate-800/80">
+                <div className="md:hidden divide-y divide-slate-800/80">
                   {visibleActive.map(renderDebtCard)}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    {renderTableHead()}
+                    <tbody className="divide-y divide-slate-800/60">
+                      {visibleActive.map(renderDebtRow)}
+                    </tbody>
+                  </table>
                 </div>
 
                 {activeDebts.length > PAGE_SIZE && (
@@ -1033,8 +1282,16 @@ export const DebtManagement: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="divide-y divide-slate-800/80">
+                <div className="md:hidden divide-y divide-slate-800/80">
                   {visibleCompleted.map(renderDebtCard)}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    {renderTableHead()}
+                    <tbody className="divide-y divide-slate-800/60">
+                      {visibleCompleted.map(renderDebtRow)}
+                    </tbody>
+                  </table>
                 </div>
 
                 {completedDebts.length > PAGE_SIZE && (

@@ -5,11 +5,13 @@ import {
   PurchaseReturn,
   PurchaseReturnItem,
   PaymentStatus,
+  DebtRecord,
   User,
 } from '../types';
 import { generateUUID } from '../utils/crypto';
 import { generatePurchaseNumber } from '../utils/formatters';
 import { StoreService } from './storeService';
+import { DebtService } from './debtService';
 import { canAccessShopAsAdmin, getShopAdminShopIds, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 
 export interface PurchaseItemInput {
@@ -110,11 +112,13 @@ export class PurchaseService {
       date?: string;
       items: PurchaseItemInput[];
       paymentStatus: PaymentStatus;
+      dueDate?: string;
+      initialPaidAmount?: number;
       notes?: string;
       invoiceNumber?: string;
     },
     currentUser: User
-  ): { success: boolean; purchase?: Purchase; error?: string } {
+  ): { success: boolean; purchase?: Purchase; createdDebt?: DebtRecord; error?: string } {
     const resolvedDate = resolvePurchaseDate(params.date);
     if (!resolvedDate.ok) {
       return { success: false, error: resolvedDate.error };
@@ -376,7 +380,16 @@ export class PurchaseService {
       timestamp: new Date().toISOString(),
     });
 
-    return { success: true, purchase: newPurchase };
+    // Auto-sync credit / partial purchases into Debt Management (Wanaotudai)
+    let createdDebt: DebtRecord | undefined;
+    if (params.paymentStatus === 'UNPAID' || params.paymentStatus === 'PARTIAL') {
+      createdDebt = DebtService.syncPurchaseDebt(newPurchase, currentUser, {
+        dueDate: params.dueDate,
+        initialPaidAmount: params.initialPaidAmount,
+      });
+    }
+
+    return { success: true, purchase: newPurchase, createdDebt };
   }
 
   public static createPurchase(
@@ -388,6 +401,8 @@ export class PurchaseService {
       date?: string;
       items: PurchaseItemInput[];
       paymentStatus: PaymentStatus;
+      dueDate?: string;
+      initialPaidAmount?: number;
       notes?: string;
       invoiceNumber?: string;
     },
@@ -408,6 +423,7 @@ export class PurchaseService {
       date?: string;
       invoiceNumber?: string;
       paymentStatus?: PaymentStatus;
+      dueDate?: string;
       notes?: string;
       items?: PurchaseItemInput[];
     },
@@ -621,6 +637,10 @@ export class PurchaseService {
         timestamp: new Date().toISOString(),
       });
 
+      DebtService.syncPurchaseDebt(updatedPurchase, currentUser, {
+        dueDate: updates.dueDate,
+      });
+
       return { success: true, purchase: updatedPurchase };
     }
 
@@ -659,6 +679,10 @@ export class PurchaseService {
       entityType: 'PURCHASE',
       entityId: purchaseId,
       timestamp: new Date().toISOString(),
+    });
+
+    DebtService.syncPurchaseDebt(updatedPurchase, currentUser, {
+      dueDate: updates.dueDate,
     });
 
     return { success: true, purchase: updatedPurchase };
@@ -845,6 +869,9 @@ export class PurchaseService {
       shopId: current.shopId,
       timestamp: nowIso,
     });
+
+    // Clean up any linked Wanaotudai supplier debt for this voided purchase
+    DebtService.removePurchaseLinkedDebt(purchaseId, currentUser);
 
     return { success: true, revertedUnits };
   }
@@ -1121,6 +1148,9 @@ export class PurchaseService {
       shopId: current.shopId,
       timestamp: nowIso,
     });
+
+    // Keep linked Wanaotudai supplier debt aligned with the reduced purchase total
+    DebtService.syncPurchaseDebt(updatedPurchase, currentUser);
 
     return {
       success: true,

@@ -27,6 +27,8 @@ export interface PurchaseDraft {
   supplierPhone: string;
   invoiceNumber: string;
   paymentStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
+  creditDueDate?: string;
+  initialPaidAmount?: string;
   notes: string;
   items: PurchaseDraftItem[];
   createdByUserId?: string;
@@ -61,6 +63,9 @@ export function loadPurchaseDrafts(): PurchaseDraft[] {
           d.paymentStatus === 'PARTIAL' || d.paymentStatus === 'UNPAID'
             ? d.paymentStatus
             : 'PAID',
+        creditDueDate: typeof d.creditDueDate === 'string' ? d.creditDueDate : undefined,
+        initialPaidAmount:
+          typeof d.initialPaidAmount === 'string' ? d.initialPaidAmount : undefined,
         notes: typeof d.notes === 'string' ? d.notes : '',
         items: Array.isArray(d.items)
           ? d.items

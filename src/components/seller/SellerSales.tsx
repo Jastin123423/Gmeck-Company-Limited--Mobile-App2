@@ -12,6 +12,11 @@ import { useApp } from '../../context/AppContext';
 import { SalesService, CartItemInput } from '../../services/salesService';
 import { Sale } from '../../types';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import {
+  formatSaleDateHuman,
+  getSaleAccountingDate,
+  isSaleBackdated,
+} from '../../utils/saleDate';
 
 type DatePreset = 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
 
@@ -425,7 +430,20 @@ export const SellerSales: React.FC = () => {
                     </div>
 
                     <div className="space-y-1.5">
-                      <div className="text-[11px] text-slate-400">{formatDateTime(sale.createdAt)}</div>
+                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                        {isSaleBackdated(sale) ? (
+                          <>
+                            <span className="text-slate-200 font-mono">
+                              Sold: {formatSaleDateHuman(getSaleAccountingDate(sale))}
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              Backdated
+                            </span>
+                          </>
+                        ) : (
+                          <span>{formatDateTime(sale.createdAt)}</span>
+                        )}
+                      </div>
                       <div className="bg-slate-950/70 rounded-xl border border-slate-800/90 divide-y divide-slate-800/60 overflow-hidden">
                         {(sale.items || []).map((item, idx) => (
                           <div
@@ -511,7 +529,21 @@ export const SellerSales: React.FC = () => {
                           {sale.receiptNumber}
                         </td>
                         <td className="py-3.5 px-4 text-slate-400">
-                          {formatDateTime(sale.createdAt)}
+                          {isSaleBackdated(sale) ? (
+                            <div>
+                              <div className="font-mono text-slate-200 text-xs flex items-center gap-1.5">
+                                <span>{formatSaleDateHuman(getSaleAccountingDate(sale))}</span>
+                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  Backdated
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                Recorded: {formatDateTime(sale.createdAt)}
+                              </div>
+                            </div>
+                          ) : (
+                            formatDateTime(sale.createdAt)
+                          )}
                         </td>
                         <td className="py-3.5 px-4 min-w-[220px] max-w-sm align-top">
                           <div className="rounded-lg bg-slate-950/60 border border-slate-800/80 divide-y divide-slate-800/60 overflow-hidden">

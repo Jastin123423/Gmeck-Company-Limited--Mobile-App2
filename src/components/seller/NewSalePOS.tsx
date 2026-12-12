@@ -1256,7 +1256,7 @@ export const NewSalePOS: React.FC = () => {
       receiptNumber: sale.receiptNumber,
       shopId: sale.shopId,
       shopName: sale.shopName,
-      saleDate: sale.createdAt || now,
+      saleDate: sale.saleDate || sale.createdAt || now,
       items: recordItems,
       createdAt: now,
       updatedAt: now,

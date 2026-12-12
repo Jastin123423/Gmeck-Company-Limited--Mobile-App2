@@ -1,6 +1,12 @@
 import { db } from '../db/storage';
 import { User, Sale } from '../types';
 import { getShopAdminShopIds, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import {
+  compareSalesByAccountingDateDesc,
+  getLocalYMD,
+  getSaleAccountingDate,
+  isSaleInDateRange,
+} from '../utils/saleDate';
 
 export class ReportService {
   public static getSellerDashboardSummary(sellerId: string, shopId?: string) {
@@ -10,8 +16,8 @@ export class ReportService {
       sales = sales.filter(s => s.shopId === shopId);
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const todaySales = sales.filter(s => s.createdAt && s.createdAt.slice(0, 10) === todayStr);
+    const todayStr = getLocalYMD();
+    const todaySales = sales.filter(s => getSaleAccountingDate(s) === todayStr);
 
     const todayRevenue = todaySales.reduce((sum, s) => sum + (s.total || 0), 0);
     const todaySalesCount = todaySales.length;
@@ -23,7 +29,7 @@ export class ReportService {
     const allTimeRevenue = sales.reduce((sum, s) => sum + (s.total || 0), 0);
     const allTimeSalesCount = sales.length;
     const recentSales = [...sales]
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .sort(compareSalesByAccountingDateDesc)
       .slice(0, 5);
 
     return {
@@ -100,15 +106,17 @@ export class ReportService {
       filteredSales = filteredSales.filter(s => s.sellerId === currentUser.id);
     }
 
-    // Filter by date range if specified (strict local day boundaries)
+    // Filter by date range if specified (strict accounting-date / local day boundaries)
     if (dateRange.from || dateRange.to) {
       filteredSales = filteredSales.filter(s =>
-        this.isDateInLocalRange(s.createdAt, dateRange.from, dateRange.to)
+        isSaleInDateRange(s, dateRange.from, dateRange.to)
       );
       filteredExpenses = filteredExpenses.filter(e =>
         this.isDateInLocalRange(e.date || e.createdAt, dateRange.from, dateRange.to)
       );
     }
+
+    filteredSales = [...filteredSales].sort(compareSalesByAccountingDateDesc);
 
     const totalGrossSales = filteredSales.reduce((sum, s) => sum + (s.total || 0), 0);
     const totalCostOfGoods = filteredSales.reduce((sum, s) => sum + (s.costOfGoods || 0), 0);
@@ -256,9 +264,7 @@ export class ReportService {
       { date: string; sales: number; profit: number; expenses: number }
     > = {};
     filteredSales.forEach(sale => {
-      const day = sale.createdAt
-        ? sale.createdAt.slice(0, 10)
-        : new Date().toISOString().slice(0, 10);
+      const day = getSaleAccountingDate(sale);
       if (!dailyMap[day]) {
         dailyMap[day] = { date: day, sales: 0, profit: 0, expenses: 0 };
       }
@@ -501,7 +507,7 @@ export class ReportService {
     for (const sale of allSales) {
       if (sale.status !== 'COMPLETED') continue;
       if (!targetShopSet.has(sale.shopId)) continue;
-      if (!this.isDateInLocalRange(sale.createdAt, dateRange.from, dateRange.to)) continue;
+      if (!isSaleInDateRange(sale, dateRange.from, dateRange.to)) continue;
 
       const row = rowsMap.get(sale.shopId);
       if (!row) continue;

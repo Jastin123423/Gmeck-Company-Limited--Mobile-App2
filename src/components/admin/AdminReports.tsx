@@ -27,6 +27,7 @@ import {
   ReportService,
 } from '../../services/reportService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { getSaleEffectiveDateObj } from '../../utils/saleDate';
 import {
   downloadFinancialReportPdf,
   downloadPriceDeviationsPdf,
@@ -690,10 +691,13 @@ export const AdminReports: React.FC = () => {
             ? `${sale.sellerName}/${assistantTrimmed}`
             : sale.sellerName;
 
+        const effectiveDateObj = getSaleEffectiveDateObj(sale);
+        const effectiveSaleIso = effectiveDateObj ? effectiveDateObj.toISOString() : sale.createdAt;
+
         rows.push({
           saleId: sale.id,
           receiptNumber: sale.receiptNumber,
-          createdAt: sale.createdAt,
+          createdAt: effectiveSaleIso,
           shopId: sale.shopId,
           shopName: sale.shopName || '',
           sellerId: sale.sellerId,

@@ -5,6 +5,14 @@ import { generateReceiptNumber } from '../utils/formatters';
 import { NotificationService } from './notificationService';
 import { StoreService } from './storeService';
 import { canAccessShopAsAdmin, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import {
+  compareSalesByAccountingDateDesc,
+  extractSaleDateYMD,
+  getLocalYMD,
+  getSaleAccountingDate,
+  isSaleInDateRange,
+  parseYMDLocal,
+} from '../utils/saleDate';
 
 export interface CartItemInput {
   productId: string;
@@ -136,8 +144,9 @@ export class SalesService {
     });
 
     const now = new Date();
-    const todayLocalYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const todayLocalYMD = getLocalYMD(now);
     let saleCreatedAt = now.toISOString();
+    let effectiveSaleDate = todayLocalYMD;
     let isBackdated = false;
     let backdatedLabel = '';
 
@@ -149,6 +158,7 @@ export class SalesService {
           error: 'Sale date cannot be in the future. Please select today or a previous date.',
         };
       }
+      effectiveSaleDate = requestedYMD;
       if (requestedYMD < todayLocalYMD) {
         if (!hasAdminAccess(currentUser)) {
           return {
@@ -193,6 +203,7 @@ export class SalesService {
       change: Number(change.toFixed(2)),
       status: 'COMPLETED',
       notes: params.notes?.trim(),
+      saleDate: effectiveSaleDate,
       createdAt: saleCreatedAt,
       items: saleItems,
     };
@@ -384,7 +395,8 @@ export class SalesService {
     saleId: string,
     newItems: CartItemInput[],
     reason: string,
-    currentUser: User
+    currentUser: User,
+    newSaleDate?: string
   ): { success: boolean; error?: string; requiresApproval?: boolean } {
     const sales = db.getSales();
     const sale = sales.find(s => s.id === saleId);
@@ -399,6 +411,19 @@ export class SalesService {
 
     if (!newItems || newItems.length === 0) {
       return { success: false, error: 'Please provide at least one item.' };
+    }
+
+    const originalSaleDate = getSaleAccountingDate(sale);
+    let validatedNewSaleDate: string | undefined;
+    if (newSaleDate && newSaleDate.trim()) {
+      const parsedNewDate = extractSaleDateYMD(newSaleDate);
+      if (!parsedNewDate) {
+        return { success: false, error: 'Invalid sale date format. Expected YYYY-MM-DD.' };
+      }
+      if (parsedNewDate > getLocalYMD()) {
+        return { success: false, error: 'Sale date cannot be in the future.' };
+      }
+      validatedNewSaleDate = parsedNewDate;
     }
 
     const products = db.getProducts();
@@ -456,6 +481,7 @@ export class SalesService {
           grossProfit: newGrossProfit,
           amountReceived: newTotal,
           change: 0,
+          saleDate: validatedNewSaleDate,
         },
         currentUser,
         reason
@@ -475,6 +501,7 @@ export class SalesService {
         costOfGoods: sale.costOfGoods,
         amountReceived: sale.amountReceived,
         change: sale.change,
+        saleDate: originalSaleDate,
       },
       newValues: {
         items: newSaleItems,
@@ -484,7 +511,10 @@ export class SalesService {
         costOfGoods: Number(newCostOfGoods.toFixed(2)),
         amountReceived: newTotal,
         change: 0,
+        saleDate: validatedNewSaleDate || originalSaleDate,
       },
+      originalSaleDate,
+      newSaleDate: validatedNewSaleDate,
       reason,
       status: 'PENDING',
       createdAt: new Date().toISOString(),
@@ -532,6 +562,7 @@ export class SalesService {
       grossProfit: number;
       amountReceived: number;
       change: number;
+      saleDate?: string;
     },
     currentUser: User,
     reason?: string
@@ -573,6 +604,11 @@ export class SalesService {
       const editNote = `\n[Edited by ${currentUser.name} at ${new Date().toISOString()}${
         reason ? ` - Reason: ${reason}` : ''
       }]`;
+      const resolvedSaleDate =
+        extractSaleDateYMD(newValues.saleDate) ||
+        sale.saleDate ||
+        getSaleAccountingDate(sale);
+
       sales[saleIndex] = {
         ...sale,
         items: newValues.items,
@@ -582,6 +618,7 @@ export class SalesService {
         grossProfit: newValues.grossProfit,
         amountReceived: newValues.amountReceived,
         change: newValues.change,
+        saleDate: resolvedSaleDate,
         notes: (sale.notes || '') + editNote,
       };
       db.saveSales(sales);
@@ -676,7 +713,15 @@ export class SalesService {
         return { success: false, error: 'Sale not found.' };
       }
 
-      const result = this.applySaleEdit(sale, request.newValues, currentUser, request.reason);
+      const result = this.applySaleEdit(
+        sale,
+        {
+          ...request.newValues,
+          saleDate: request.newSaleDate || request.newValues?.saleDate,
+        },
+        currentUser,
+        request.reason
+      );
       if (!result.success) {
         return result;
       }
@@ -789,16 +834,27 @@ export class SalesService {
 
       const buildSaleHaystack = (s: Sale): string => {
         const shopObj = shopsById.get(s.shopId);
+        const accountingYMD = getSaleAccountingDate(s);
+        const accountingDateObj = parseYMDLocal(accountingYMD);
         const createdDate = new Date(s.createdAt);
-        let dateTokens = s.createdAt || '';
-        if (!Number.isNaN(createdDate.getTime())) {
-          const y = createdDate.getFullYear();
-          const m = String(createdDate.getMonth() + 1).padStart(2, '0');
-          const d = String(createdDate.getDate()).padStart(2, '0');
-          const shortMonth = createdDate.toLocaleDateString('en-US', { month: 'short' });
-          const longMonth = createdDate.toLocaleDateString('en-US', { month: 'long' });
-          dateTokens = `${y}-${m}-${d} ${d}/${m}/${y} ${d}-${m}-${y} ${d} ${shortMonth} ${y} ${shortMonth} ${d} ${longMonth} ${createdDate.toLocaleDateString()} ${createdDate.toLocaleTimeString()}`;
+
+        const formatDateTokens = (dt: Date): string => {
+          const y = dt.getFullYear();
+          const m = String(dt.getMonth() + 1).padStart(2, '0');
+          const d = String(dt.getDate()).padStart(2, '0');
+          const shortMonth = dt.toLocaleDateString('en-US', { month: 'short' });
+          const longMonth = dt.toLocaleDateString('en-US', { month: 'long' });
+          return `${y}-${m}-${d} ${d}/${m}/${y} ${d}-${m}-${y} ${d} ${shortMonth} ${y} ${shortMonth} ${d} ${longMonth} ${dt.toLocaleDateString()}`;
+        };
+
+        const dateParts: string[] = [accountingYMD, s.createdAt || ''];
+        if (accountingDateObj) {
+          dateParts.push(formatDateTokens(accountingDateObj));
         }
+        if (!Number.isNaN(createdDate.getTime())) {
+          dateParts.push(`${formatDateTokens(createdDate)} ${createdDate.toLocaleTimeString()}`);
+        }
+        const dateTokens = dateParts.join(' ');
 
         const receiptRaw = s.receiptNumber || '';
         const receiptCompact = receiptRaw.replace(/[\s-]+/g, '');
@@ -855,24 +911,8 @@ export class SalesService {
       });
     }
 
-    if (options.startDate) {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(options.startDate.trim());
-      const start = m
-        ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0).getTime()
-        : new Date(options.startDate).getTime();
-      if (!Number.isNaN(start)) {
-        sales = sales.filter(s => new Date(s.createdAt).getTime() >= start);
-      }
-    }
-
-    if (options.endDate) {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(options.endDate.trim());
-      const end = m
-        ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).getTime()
-        : new Date(options.endDate).getTime() + 86399999;
-      if (!Number.isNaN(end)) {
-        sales = sales.filter(s => new Date(s.createdAt).getTime() <= end);
-      }
+    if (options.startDate || options.endDate) {
+      sales = sales.filter(s => isSaleInDateRange(s, options.startDate, options.endDate));
     }
 
     return [...sales].sort((a, b) => {
@@ -883,7 +923,7 @@ export class SalesService {
         const bExact = bRec === cleanedReceiptQuery ? 0 : bRec.includes(cleanedReceiptQuery) ? 1 : 2;
         if (aExact !== bExact) return aExact - bExact;
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return compareSalesByAccountingDateDesc(a, b);
     });
   }
 

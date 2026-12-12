@@ -953,6 +953,8 @@ async function upsertCategory(db: any, category: any) {
 
 let salesAssistantColChecked = false;
 let hasSalesAssistantCol = false;
+let salesDateColChecked = false;
+let hasSalesDateCol = false;
 
 async function ensureSalesAssistantColumn(db: any): Promise<boolean> {
   if (salesAssistantColChecked) return hasSalesAssistantCol;
@@ -970,6 +972,38 @@ async function ensureSalesAssistantColumn(db: any): Promise<boolean> {
     hasSalesAssistantCol = false;
   }
   return hasSalesAssistantCol;
+}
+
+async function ensureSalesDateColumn(db: any): Promise<boolean> {
+  if (salesDateColChecked) return hasSalesDateCol;
+  salesDateColChecked = true;
+  try {
+    const info = await db.prepare('PRAGMA table_info(sales)').all();
+    const cols = new Set(
+      (info?.results || []).map((c: any) => String(c.name || '').toLowerCase())
+    );
+    if (!cols.has('sale_date')) {
+      await db.prepare('ALTER TABLE sales ADD COLUMN sale_date TEXT').run();
+    }
+    hasSalesDateCol = true;
+  } catch {
+    hasSalesDateCol = false;
+  }
+  return hasSalesDateCol;
+}
+
+function normalizeSaleDateYMD(raw?: unknown, fallbackIso?: string): string | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const prefix = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+    if (prefix) return prefix[1];
+  }
+  if (typeof fallbackIso === 'string') {
+    const prefix = /^(\d{4}-\d{2}-\d{2})/.exec(fallbackIso.trim());
+    if (prefix) return prefix[1];
+  }
+  return null;
 }
 
 async function insertMovementOnly(db: any, movement: any) {
@@ -1423,79 +1457,80 @@ async function createSale(db: any, sale: any) {
     await validateSaleItemsStockAvailability(db, sale.shopName, items);
   }
 
-  const assistantColOk = await ensureSalesAssistantColumn(db);
+  const [assistantColOk, saleDateColOk] = await Promise.all([
+    ensureSalesAssistantColumn(db),
+    ensureSalesDateColumn(db),
+  ]);
+  const createdAtValue = sale.createdAt || now;
+  const saleDateValue = normalizeSaleDateYMD(
+    sale.saleDate ?? sale.sale_date,
+    createdAtValue
+  );
+
+  const insertCols = [
+    'id',
+    'receipt_number',
+    'shop_id',
+    'shop_name',
+    'seller_id',
+    'seller_name',
+  ];
+  const insertVals: any[] = [
+    sale.id,
+    sale.receiptNumber,
+    sale.shopId,
+    sale.shopName || null,
+    sale.sellerId,
+    sale.sellerName,
+  ];
+
   if (assistantColOk) {
-    await db
-      .prepare(
-        `
-      INSERT INTO sales (
-        id, receipt_number, shop_id, shop_name, seller_id, seller_name, assistant_name,
-        subtotal, discount, tax, total, cost_of_goods, gross_profit,
-        payment_method, amount_received, change, status, notes, created_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO NOTHING
-    `
-      )
-      .bind(
-        sale.id,
-        sale.receiptNumber,
-        sale.shopId,
-        sale.shopName || null,
-        sale.sellerId,
-        sale.sellerName,
-        sale.assistantName || null,
-        sale.subtotal || 0,
-        sale.discount || 0,
-        sale.tax || 0,
-        sale.total || 0,
-        sale.costOfGoods || 0,
-        sale.grossProfit || 0,
-        sale.paymentMethod,
-        sale.amountReceived || 0,
-        sale.change || 0,
-        sale.status || 'COMPLETED',
-        sale.notes || null,
-        sale.createdAt || now,
-        now
-      )
-      .run();
-  } else {
-    await db
-      .prepare(
-        `
-      INSERT INTO sales (
-        id, receipt_number, shop_id, shop_name, seller_id, seller_name,
-        subtotal, discount, tax, total, cost_of_goods, gross_profit,
-        payment_method, amount_received, change, status, notes, created_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO NOTHING
-    `
-      )
-      .bind(
-        sale.id,
-        sale.receiptNumber,
-        sale.shopId,
-        sale.shopName || null,
-        sale.sellerId,
-        sale.sellerName,
-        sale.subtotal || 0,
-        sale.discount || 0,
-        sale.tax || 0,
-        sale.total || 0,
-        sale.costOfGoods || 0,
-        sale.grossProfit || 0,
-        sale.paymentMethod,
-        sale.amountReceived || 0,
-        sale.change || 0,
-        sale.status || 'COMPLETED',
-        sale.notes || null,
-        sale.createdAt || now,
-        now
-      )
-      .run();
+    insertCols.push('assistant_name');
+    insertVals.push(sale.assistantName || null);
   }
+  if (saleDateColOk) {
+    insertCols.push('sale_date');
+    insertVals.push(saleDateValue);
+  }
+
+  insertCols.push(
+    'subtotal',
+    'discount',
+    'tax',
+    'total',
+    'cost_of_goods',
+    'gross_profit',
+    'payment_method',
+    'amount_received',
+    'change',
+    'status',
+    'notes',
+    'created_at',
+    'updated_at'
+  );
+  insertVals.push(
+    sale.subtotal || 0,
+    sale.discount || 0,
+    sale.tax || 0,
+    sale.total || 0,
+    sale.costOfGoods || 0,
+    sale.grossProfit || 0,
+    sale.paymentMethod,
+    sale.amountReceived || 0,
+    sale.change || 0,
+    sale.status || 'COMPLETED',
+    sale.notes || null,
+    createdAtValue,
+    now
+  );
+
+  const placeholders = insertCols.map(() => '?').join(', ');
+  await db
+    .prepare(
+      `INSERT INTO sales (${insertCols.join(', ')}) VALUES (${placeholders}) ON CONFLICT(id) DO NOTHING`
+    )
+    .bind(...insertVals)
+    .run();
 
   const runningStock = new Map<string, number>();
   for (let idx = 0; idx < items.length; idx++) {
@@ -1604,28 +1639,57 @@ async function updateSale(db: any, sale: any) {
 
   await db.prepare('DELETE FROM sale_items WHERE sale_id = ?').bind(sale.id).run();
 
-  await db
-    .prepare(
-      `
-    UPDATE sales SET
-      subtotal = ?, discount = ?, total = ?, cost_of_goods = ?, gross_profit = ?,
-      amount_received = ?, change = ?, notes = ?, updated_at = ?
-    WHERE id = ?
-  `
-    )
-    .bind(
-      sale.subtotal || 0,
-      sale.discount || 0,
-      sale.total || 0,
-      sale.costOfGoods || 0,
-      sale.grossProfit || 0,
-      sale.amountReceived || 0,
-      sale.change || 0,
-      sale.notes || null,
-      now,
-      sale.id
-    )
-    .run();
+  const saleDateColOk = await ensureSalesDateColumn(db);
+  const updatedSaleDate = normalizeSaleDateYMD(sale.saleDate ?? sale.sale_date);
+
+  if (saleDateColOk && updatedSaleDate) {
+    await db
+      .prepare(
+        `
+      UPDATE sales SET
+        subtotal = ?, discount = ?, total = ?, cost_of_goods = ?, gross_profit = ?,
+        amount_received = ?, change = ?, notes = ?, sale_date = ?, updated_at = ?
+      WHERE id = ?
+    `
+      )
+      .bind(
+        sale.subtotal || 0,
+        sale.discount || 0,
+        sale.total || 0,
+        sale.costOfGoods || 0,
+        sale.grossProfit || 0,
+        sale.amountReceived || 0,
+        sale.change || 0,
+        sale.notes || null,
+        updatedSaleDate,
+        now,
+        sale.id
+      )
+      .run();
+  } else {
+    await db
+      .prepare(
+        `
+      UPDATE sales SET
+        subtotal = ?, discount = ?, total = ?, cost_of_goods = ?, gross_profit = ?,
+        amount_received = ?, change = ?, notes = ?, updated_at = ?
+      WHERE id = ?
+    `
+      )
+      .bind(
+        sale.subtotal || 0,
+        sale.discount || 0,
+        sale.total || 0,
+        sale.costOfGoods || 0,
+        sale.grossProfit || 0,
+        sale.amountReceived || 0,
+        sale.change || 0,
+        sale.notes || null,
+        now,
+        sale.id
+      )
+      .run();
+  }
 
   for (const item of newItems) {
     await db
@@ -2658,28 +2722,59 @@ async function reviewSaleEditRequest(db: any, request: any) {
         nowIso: now,
       });
 
-      await db
-        .prepare(
-          `
-        UPDATE sales SET
-          subtotal = ?, discount = ?, total = ?,
-          cost_of_goods = ?, gross_profit = ?,
-          amount_received = ?, change = ?, updated_at = ?
-        WHERE id = ?
-      `
-        )
-        .bind(
-          newValues.subtotal || 0,
-          newValues.discount || 0,
-          newValues.total || 0,
-          newValues.costOfGoods || 0,
-          newValues.grossProfit || 0,
-          newValues.amountReceived || 0,
-          newValues.change || 0,
-          now,
-          saleId
-        )
-        .run();
+      const saleDateColOk = await ensureSalesDateColumn(db);
+      const editedSaleDate = normalizeSaleDateYMD(
+        newValues?.saleDate ?? request?.newSaleDate ?? editRequest?.new_sale_date
+      );
+
+      if (saleDateColOk && editedSaleDate) {
+        await db
+          .prepare(
+            `
+          UPDATE sales SET
+            subtotal = ?, discount = ?, total = ?,
+            cost_of_goods = ?, gross_profit = ?,
+            amount_received = ?, change = ?, sale_date = ?, updated_at = ?
+          WHERE id = ?
+        `
+          )
+          .bind(
+            newValues.subtotal || 0,
+            newValues.discount || 0,
+            newValues.total || 0,
+            newValues.costOfGoods || 0,
+            newValues.grossProfit || 0,
+            newValues.amountReceived || 0,
+            newValues.change || 0,
+            editedSaleDate,
+            now,
+            saleId
+          )
+          .run();
+      } else {
+        await db
+          .prepare(
+            `
+          UPDATE sales SET
+            subtotal = ?, discount = ?, total = ?,
+            cost_of_goods = ?, gross_profit = ?,
+            amount_received = ?, change = ?, updated_at = ?
+          WHERE id = ?
+        `
+          )
+          .bind(
+            newValues.subtotal || 0,
+            newValues.discount || 0,
+            newValues.total || 0,
+            newValues.costOfGoods || 0,
+            newValues.grossProfit || 0,
+            newValues.amountReceived || 0,
+            newValues.change || 0,
+            now,
+            saleId
+          )
+          .run();
+      }
 
       console.log('[reviewSaleEditRequest] ✅ Applied edit to sale:', saleId);
     }
@@ -3372,7 +3467,47 @@ async function deleteCustomerRecord(db: any, payload: any) {
   await db.prepare('DELETE FROM customer_records WHERE id = ?').bind(id).run();
 }
 
+async function syncDebtPaymentsRows(db: any, debt: any) {
+  if (!Array.isArray(debt?.payments) || debt.payments.length === 0) return;
+  for (const pm of debt.payments) {
+    if (!pm?.id) continue;
+    try {
+      await db
+        .prepare(
+          `
+          INSERT INTO debt_payments (
+            id, debt_id, amount, payment_date, payment_method,
+            paid_by_user_id, paid_by_name, notes, remaining_after, created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO NOTHING
+          `
+        )
+        .bind(
+          pm.id,
+          debt.id,
+          pm.amount ?? 0,
+          pm.paymentDate || new Date().toISOString().slice(0, 10),
+          pm.paymentMethod || 'CASH',
+          pm.paidByUserId || debt.createdByUserId || '',
+          pm.paidByName || debt.createdByName || '',
+          pm.notes || null,
+          pm.remainingAfter ?? 0,
+          pm.createdAt || new Date().toISOString()
+        )
+        .run();
+    } catch {
+      // Ignore if debt_payments table/columns differ on older schemas
+    }
+  }
+}
+
 async function createDebt(db: any, debt: any) {
+  const remaining =
+    debt.remainingAmount !== undefined && debt.remainingAmount !== null
+      ? debt.remainingAmount
+      : Math.max(0, (debt.amount || 0) - (debt.paidAmount || 0));
+
   await db
     .prepare(
       `
@@ -3398,7 +3533,7 @@ async function createDebt(db: any, debt: any) {
       debt.productDescription || null,
       debt.amount || 0,
       debt.paidAmount || 0,
-      debt.remainingAmount || debt.amount || 0,
+      remaining,
       debt.dueDate || null,
       debt.contact || null,
       debt.notes || null,
@@ -3410,9 +3545,16 @@ async function createDebt(db: any, debt: any) {
       debt.updatedAt || new Date().toISOString()
     )
     .run();
+
+  await syncDebtPaymentsRows(db, debt);
 }
 
 async function updateDebt(db: any, debt: any) {
+  const remaining =
+    debt.remainingAmount !== undefined && debt.remainingAmount !== null
+      ? debt.remainingAmount
+      : Math.max(0, (debt.amount || 0) - (debt.paidAmount || 0));
+
   await db
     .prepare(
       `
@@ -3429,7 +3571,7 @@ async function updateDebt(db: any, debt: any) {
       debt.productDescription || null,
       debt.amount || 0,
       debt.paidAmount || 0,
-      debt.remainingAmount || 0,
+      remaining,
       debt.dueDate || null,
       debt.contact || null,
       debt.notes || null,
@@ -3438,6 +3580,8 @@ async function updateDebt(db: any, debt: any) {
       debt.id
     )
     .run();
+
+  await syncDebtPaymentsRows(db, debt);
 }
 
 // ──────────────────────────────────────────────────────────

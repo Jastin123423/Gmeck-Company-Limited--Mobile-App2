@@ -11,6 +11,7 @@ import {
   StockTransfer,
 } from '../types';
 import { formatCurrency, formatDateTime } from './formatters';
+import { formatSaleDisplayDateTime, getSaleEffectiveDateObj } from './saleDate';
 import { formatSaleEditDetails, SaleEditsPrintMeta } from './saleEditsPrint';
 import { MovementsPrintMeta } from './movementsPrint';
 import { saveFileCrossPlatform } from './nativeDownload';
@@ -363,11 +364,12 @@ export function buildSalesReportPdfDoc(
 
       totalUnitsSold += qty;
 
+      const effectiveSaleDateObj = getSaleEffectiveDateObj(sale);
       soldProductEntries.push({
         name: item.productName || 'Unnamed Product',
         sku: item.sku || '-',
         receiptNumber: sale.receiptNumber || '-',
-        createdAt: sale.createdAt || '',
+        createdAt: effectiveSaleDateObj ? effectiveSaleDateObj.toISOString() : sale.createdAt || '',
         qtySold: qty,
         unitPrice,
         revenue: lineTotal,
@@ -486,7 +488,7 @@ export function buildSalesReportPdfDoc(
 
           const receiptAndDate = pdfSafeMultiline([
             `#${sale.receiptNumber}`,
-            formatDateTime(sale.createdAt),
+            formatSaleDisplayDateTime(sale),
           ]);
 
           const shopAndSeller = pdfSafeMultiline([
@@ -2079,7 +2081,7 @@ export function buildReceiptPdfDoc(
 
   const metaLines: [string, string][] = [
     ['Receipt #:', sale.receiptNumber],
-    ['Date:', formatDateTime(sale.createdAt)],
+    ['Date:', formatSaleDisplayDateTime(sale)],
     ['Shop:', sale.shopName || 'Shop'],
     ['Seller:', sale.sellerName],
     ['Status:', sale.status],

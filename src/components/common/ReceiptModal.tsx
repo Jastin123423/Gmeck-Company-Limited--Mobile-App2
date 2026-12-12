@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Printer, Download, Copy, X, Check, Store, Share2, MessageSquare, FileDown, Loader2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import { formatCurrency } from '../../utils/formatters';
+import { formatSaleDisplayDateTime } from '../../utils/saleDate';
 import { downloadReceiptPdf, printReceiptPdf } from '../../utils/pdfExport';
 import { saveTextFileCrossPlatform } from '../../utils/nativeDownload';
 
@@ -73,7 +74,7 @@ export const ReceiptModal: React.FC = () => {
     text += `   Phone: ${settings.phone}\n`;
     text += `========================================\n`;
     text += `Receipt #: ${activeReceipt.receiptNumber}\n`;
-    text += `Date/Time: ${formatDateTime(activeReceipt.createdAt)}\n`;
+    text += `Date/Time: ${formatSaleDisplayDateTime(activeReceipt)}\n`;
     text += `Cashier  : ${activeReceipt.sellerName}\n`;
     text += `Status   : ${activeReceipt.status}\n`;
     text += `----------------------------------------\n`;
@@ -197,7 +198,7 @@ export const ReceiptModal: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Date:</span>
-                <span>{formatDateTime(activeReceipt.createdAt)}</span>
+                <span>{formatSaleDisplayDateTime(activeReceipt)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Seller:</span>
