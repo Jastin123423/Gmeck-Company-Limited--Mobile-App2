@@ -273,7 +273,7 @@ export const AdminReports: React.FC = () => {
   const [rankPeriod, setRankPeriod] = useState<'today' | 'week' | 'month' | 'custom'>('month');
   const [rankStart, setRankStart] = useState('');
   const [rankEnd, setRankEnd] = useState('');
-  const [rankMode, setRankMode] = useState<'mauzo' | 'above_ref'>('mauzo');
+  const [rankMode, setRankMode] = useState<'mauzo' | 'order_king'>('mauzo');
   const [rankSearch, setRankSearch] = useState('');
 
   if (!currentUser) return null;
@@ -477,11 +477,10 @@ export const AdminReports: React.FC = () => {
   }, [assistantSummary, assistantSearch]);
 
   // ─────────────────────────────────────────────────────────────
-  // Full-Page Assistant Leaderboard (Mauzo Mengi & Above Reference)
+  // Full-Page Assistant Leaderboard (Mauzo Mengi & Order King)
   // ─────────────────────────────────────────────────────────────
   const assistantLeaderboard = useMemo(() => {
     const sales = ((rankSummary as any).filteredSales || []) as any[];
-    const productMap = new Map(products.map((p: any) => [p.id, p]));
 
     const byAssistant = new Map<
       string,
@@ -494,11 +493,6 @@ export const AdminReports: React.FC = () => {
         itemsSold: number;
         totalSales: number;
         totalProfit: number;
-        aboveRefTotalGain: number;
-        aboveRefItemsCount: number;
-        aboveRefUnits: number;
-        aboveRefSaleIds: Set<string>;
-        aboveRefSalesValue: number;
       }
     >();
 
@@ -518,11 +512,6 @@ export const AdminReports: React.FC = () => {
           itemsSold: 0,
           totalSales: 0,
           totalProfit: 0,
-          aboveRefTotalGain: 0,
-          aboveRefItemsCount: 0,
-          aboveRefUnits: 0,
-          aboveRefSaleIds: new Set<string>(),
-          aboveRefSalesValue: 0,
         });
       }
 
@@ -541,37 +530,6 @@ export const AdminReports: React.FC = () => {
       rec.itemsSold += saleUnits;
       rec.totalSales += saleTotal;
       rec.totalProfit += saleProfit;
-
-      // Above Reference price check (snapshot-first, identical to Price Deviation Audit)
-      for (const item of sale.items || []) {
-        const product: any = productMap.get(item.productId);
-        const hasSnapshot =
-          item.referencePrice !== undefined &&
-          item.referencePrice !== null &&
-          item.referencePrice > 0;
-
-        let referencePrice = 0;
-        if (hasSnapshot) {
-          referencePrice = Number(item.referencePrice);
-        } else if (product) {
-          referencePrice =
-            product.proposedSellingPrice && product.proposedSellingPrice > 0
-              ? Number(product.proposedSellingPrice)
-              : Number(product.sellingPrice || 0);
-        }
-
-        const soldPrice = Number(item.unitPrice || 0);
-        const qty = Number(item.quantity || 0);
-
-        if (referencePrice > 0 && soldPrice > referencePrice && qty > 0) {
-          const extraGain = Number(((soldPrice - referencePrice) * qty).toFixed(2));
-          rec.aboveRefTotalGain += extraGain;
-          rec.aboveRefItemsCount += 1;
-          rec.aboveRefUnits += qty;
-          rec.aboveRefSaleIds.add(sale.id);
-          rec.aboveRefSalesValue += soldPrice * qty;
-        }
-      }
     }
 
     const normalized = Array.from(byAssistant.values()).map(r => ({
@@ -584,49 +542,42 @@ export const AdminReports: React.FC = () => {
       totalSales: Number(r.totalSales.toFixed(2)),
       totalProfit: Number(r.totalProfit.toFixed(2)),
       avgOrder: r.orders > 0 ? Number((r.totalSales / r.orders).toFixed(2)) : 0,
-      aboveRefTotalGain: Number(r.aboveRefTotalGain.toFixed(2)),
-      aboveRefItemsCount: r.aboveRefItemsCount,
-      aboveRefUnits: r.aboveRefUnits,
-      aboveRefOrders: r.aboveRefSaleIds.size,
-      aboveRefSalesValue: Number(r.aboveRefSalesValue.toFixed(2)),
-      avgGainPerUnit:
-        r.aboveRefUnits > 0 ? Number((r.aboveRefTotalGain / r.aboveRefUnits).toFixed(2)) : 0,
     }));
 
+    // Mauzo Mengi: Rank by Profit first; if tied on Profit, rank by Sales (then orders)
     const mauzoRanked = [...normalized]
       .filter(a => a.orders > 0)
       .sort(
         (a, b) =>
+          b.totalProfit - a.totalProfit ||
           b.totalSales - a.totalSales ||
           b.orders - a.orders ||
-          b.totalProfit - a.totalProfit ||
           a.assistantName.localeCompare(b.assistantName)
       )
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
-    const aboveRefRanked = [...normalized]
-      .filter(a => a.aboveRefTotalGain > 0)
+    // Order King: Rank by Number of Orders first (then total sales, then profit)
+    const orderKingRanked = [...normalized]
+      .filter(a => a.orders > 0)
       .sort(
         (a, b) =>
-          b.aboveRefTotalGain - a.aboveRefTotalGain ||
-          b.aboveRefItemsCount - a.aboveRefItemsCount ||
-          b.aboveRefUnits - a.aboveRefUnits ||
+          b.orders - a.orders ||
+          b.totalSales - a.totalSales ||
+          b.totalProfit - a.totalProfit ||
           a.assistantName.localeCompare(b.assistantName)
       )
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
     return {
       mauzoRanked,
-      aboveRefRanked,
+      orderKingRanked,
       topMauzo: mauzoRanked[0] || null,
-      topAboveRef: aboveRefRanked[0] || null,
+      topOrderKing: orderKingRanked[0] || null,
       totalAssistants: mauzoRanked.length,
       totalMauzoSales: Number(mauzoRanked.reduce((s, a) => s + a.totalSales, 0).toFixed(2)),
-      totalAboveRefGain: Number(
-        aboveRefRanked.reduce((s, a) => s + a.aboveRefTotalGain, 0).toFixed(2)
-      ),
+      totalOrdersCount: orderKingRanked.reduce((s, a) => s + a.orders, 0),
     };
-  }, [rankSummary, products]);
+  }, [rankSummary]);
 
   const selectedShopName =
     effectiveShopFilter === 'ALL'
@@ -1068,7 +1019,7 @@ export const AdminReports: React.FC = () => {
     const activeList =
       rankMode === 'mauzo'
         ? assistantLeaderboard.mauzoRanked
-        : assistantLeaderboard.aboveRefRanked;
+        : assistantLeaderboard.orderKingRanked;
 
     const qRank = rankSearch.trim().toLowerCase();
     const visibleRanked = qRank
@@ -1082,8 +1033,8 @@ export const AdminReports: React.FC = () => {
 
     const topValue =
       rankMode === 'mauzo'
-        ? assistantLeaderboard.topMauzo?.totalSales || 0
-        : assistantLeaderboard.topAboveRef?.aboveRefTotalGain || 0;
+        ? assistantLeaderboard.topMauzo?.totalProfit || 0
+        : assistantLeaderboard.topOrderKing?.orders || 0;
 
     return (
       <div
@@ -1217,14 +1168,19 @@ export const AdminReports: React.FC = () => {
                   1. {assistantLeaderboard.topMauzo.assistantName}
                 </div>
                 <div className="text-[11px] font-mono font-bold text-emerald-400 mt-0.5 truncate">
+                  +
+                  {formatCurrency(
+                    assistantLeaderboard.topMauzo.totalProfit,
+                    settings.currencySymbol
+                  )}{' '}
+                  profit
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
                   {formatCurrency(
                     assistantLeaderboard.topMauzo.totalSales,
                     settings.currencySymbol
-                  )}
-                </div>
-                <div className="text-[10px] text-slate-400 truncate">
-                  {assistantLeaderboard.topMauzo.orders}{' '}
-                  {assistantLeaderboard.topMauzo.orders === 1 ? 'sale' : 'sales'}
+                  )}{' '}
+                  sales
                 </div>
               </>
             ) : (
@@ -1234,44 +1190,43 @@ export const AdminReports: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setRankMode('above_ref')}
+            onClick={() => setRankMode('order_king')}
             className={`text-left p-3 rounded-2xl border transition ${
-              rankMode === 'above_ref'
+              rankMode === 'order_king'
                 ? 'bg-gradient-to-br from-emerald-500/15 via-slate-900 to-slate-900 border-emerald-400/50 shadow-lg shadow-emerald-950/20'
                 : 'bg-slate-900 border-slate-800 hover:border-slate-700'
             }`}
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                Above Ref #1
+                Order King #1
               </span>
               <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
-            {assistantLeaderboard.topAboveRef ? (
+            {assistantLeaderboard.topOrderKing ? (
               <>
                 <div className="text-xs sm:text-sm font-extrabold text-white truncate">
-                  1. {assistantLeaderboard.topAboveRef.assistantName}
+                  1. {assistantLeaderboard.topOrderKing.assistantName}
                 </div>
                 <div className="text-[11px] font-mono font-bold text-emerald-400 mt-0.5 truncate">
-                  +
-                  {formatCurrency(
-                    assistantLeaderboard.topAboveRef.aboveRefTotalGain,
-                    settings.currencySymbol
-                  )}
+                  {assistantLeaderboard.topOrderKing.orders.toLocaleString()}{' '}
+                  {assistantLeaderboard.topOrderKing.orders === 1 ? 'order' : 'orders'}
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
-                  {assistantLeaderboard.topAboveRef.aboveRefItemsCount}{' '}
-                  {assistantLeaderboard.topAboveRef.aboveRefItemsCount === 1 ? 'item' : 'items'}{' '}
-                  above ref
+                  {formatCurrency(
+                    assistantLeaderboard.topOrderKing.totalSales,
+                    settings.currencySymbol
+                  )}{' '}
+                  sales
                 </div>
               </>
             ) : (
-              <div className="text-[11px] text-slate-500 mt-1">No above-ref sales</div>
+              <div className="text-[11px] text-slate-500 mt-1">No orders yet</div>
             )}
           </button>
         </div>
 
-        {/* Ranking Mode Tabs: Mauzo Mengi | Above Reference */}
+        {/* Ranking Mode Tabs: Mauzo Mengi | Order King */}
         <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
           <button
             type="button"
@@ -1295,23 +1250,23 @@ export const AdminReports: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setRankMode('above_ref')}
+            onClick={() => setRankMode('order_king')}
             className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-bold transition ${
-              rankMode === 'above_ref'
+              rankMode === 'order_king'
                 ? 'bg-emerald-600 text-white shadow'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>Above Reference</span>
+            <Crown className="w-3.5 h-3.5" />
+            <span>Order King</span>
             <span
               className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                rankMode === 'above_ref'
+                rankMode === 'order_king'
                   ? 'bg-white/20 text-white'
                   : 'bg-slate-800 text-slate-400'
               }`}
             >
-              {assistantLeaderboard.aboveRefRanked.length}
+              {assistantLeaderboard.orderKingRanked.length}
             </span>
           </button>
         </div>
@@ -1335,7 +1290,7 @@ export const AdminReports: React.FC = () => {
             <div className="text-sm font-semibold text-slate-300">
               {rankMode === 'mauzo'
                 ? 'No assistant sales recorded in this period'
-                : 'No above-reference sales by assistants in this period'}
+                : 'No assistant orders recorded in this period'}
             </div>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
               Try switching to Week, Month, or Custom dates to view assistant rankings.
@@ -1348,7 +1303,7 @@ export const AdminReports: React.FC = () => {
               const isSecond = item.rank === 2;
               const isThird = item.rank === 3;
               const primaryMetric =
-                rankMode === 'mauzo' ? item.totalSales : item.aboveRefTotalGain;
+                rankMode === 'mauzo' ? item.totalProfit : item.orders;
               const pctOfLeader =
                 topValue > 0 ? Math.max(4, Math.min(100, Math.round((primaryMetric / topValue) * 100))) : 100;
 
@@ -1376,7 +1331,7 @@ export const AdminReports: React.FC = () => {
                             <span>
                               {rankMode === 'mauzo'
                                 ? 'Top Mauzo Mengi Leader'
-                                : 'Top Above Reference Leader'}
+                                : 'Order King Leader'}
                             </span>
                           </div>
                           <div className="text-base sm:text-lg font-extrabold text-white leading-tight truncate">
@@ -1391,12 +1346,12 @@ export const AdminReports: React.FC = () => {
 
                       <div className="text-right shrink-0">
                         <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
-                          {rankMode === 'mauzo' ? 'Total Sales' : 'Above Ref Gain'}
+                          {rankMode === 'mauzo' ? 'Total Profit' : 'Total Orders'}
                         </div>
                         <div className="text-base sm:text-lg font-black font-mono tabular-nums text-amber-300">
                           {rankMode === 'mauzo'
-                            ? formatCurrency(item.totalSales, settings.currencySymbol)
-                            : `+${formatCurrency(item.aboveRefTotalGain, settings.currencySymbol)}`}
+                            ? `+${formatCurrency(item.totalProfit, settings.currencySymbol)}`
+                            : `${item.orders.toLocaleString()} ${item.orders === 1 ? 'order' : 'orders'}`}
                         </div>
                       </div>
                     </div>
@@ -1405,9 +1360,30 @@ export const AdminReports: React.FC = () => {
                     {rankMode === 'mauzo' ? (
                       <div className="relative grid grid-cols-3 gap-2 pt-2 border-t border-amber-400/20">
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
+                          <div className="text-[10px] text-slate-400">Total Sales</div>
+                          <div className="text-xs font-bold font-mono text-white mt-0.5 truncate">
+                            {formatCurrency(item.totalSales, settings.currencySymbol)}
+                          </div>
+                        </div>
+                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
                           <div className="text-[10px] text-slate-400">Orders</div>
-                          <div className="text-xs font-bold font-mono text-white mt-0.5">
+                          <div className="text-xs font-bold font-mono text-blue-300 mt-0.5">
                             {item.orders.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
+                          <div className="text-[10px] text-slate-400">Units Sold</div>
+                          <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5">
+                            {Number(item.itemsSold.toFixed(2)).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="relative grid grid-cols-3 gap-2 pt-2 border-t border-amber-400/20">
+                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
+                          <div className="text-[10px] text-slate-400">Total Sales</div>
+                          <div className="text-xs font-bold font-mono text-white mt-0.5 truncate">
+                            {formatCurrency(item.totalSales, settings.currencySymbol)}
                           </div>
                         </div>
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
@@ -1420,28 +1396,6 @@ export const AdminReports: React.FC = () => {
                           <div className="text-[10px] text-slate-400">Profit</div>
                           <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5 truncate">
                             +{formatCurrency(item.totalProfit, settings.currencySymbol)}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="relative grid grid-cols-3 gap-2 pt-2 border-t border-amber-400/20">
-                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
-                          <div className="text-[10px] text-slate-400">Above-Ref Items</div>
-                          <div className="text-xs font-bold font-mono text-white mt-0.5">
-                            {item.aboveRefItemsCount} ({item.aboveRefOrders}{' '}
-                            {item.aboveRefOrders === 1 ? 'sale' : 'sales'})
-                          </div>
-                        </div>
-                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
-                          <div className="text-[10px] text-slate-400">Units</div>
-                          <div className="text-xs font-bold font-mono text-blue-300 mt-0.5">
-                            {Number(item.aboveRefUnits.toFixed(2)).toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
-                          <div className="text-[10px] text-slate-400">Avg +/Unit</div>
-                          <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5 truncate">
-                            +{formatCurrency(item.avgGainPerUnit, settings.currencySymbol)}
                           </div>
                         </div>
                       </div>
@@ -1503,13 +1457,11 @@ export const AdminReports: React.FC = () => {
                         }`}
                       >
                         {rankMode === 'mauzo'
-                          ? formatCurrency(item.totalSales, settings.currencySymbol)
-                          : `+${formatCurrency(item.aboveRefTotalGain, settings.currencySymbol)}`}
+                          ? `+${formatCurrency(item.totalProfit, settings.currencySymbol)}`
+                          : `${item.orders.toLocaleString()} ${item.orders === 1 ? 'order' : 'orders'}`}
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono">
-                        {rankMode === 'mauzo'
-                          ? `+${formatCurrency(item.totalProfit, settings.currencySymbol)} profit`
-                          : `${item.aboveRefItemsCount} ${item.aboveRefItemsCount === 1 ? 'item' : 'items'} above ref`}
+                        {formatCurrency(item.totalSales, settings.currencySymbol)} sales
                       </div>
                     </div>
                   </div>
@@ -1523,9 +1475,9 @@ export const AdminReports: React.FC = () => {
                       </span>
                     ) : (
                       <span>
-                        {item.aboveRefOrders} {item.aboveRefOrders === 1 ? 'sale' : 'sales'} ·{' '}
-                        {Number(item.aboveRefUnits.toFixed(2)).toLocaleString()} units · Avg +
-                        {formatCurrency(item.avgGainPerUnit, settings.currencySymbol)}/unit
+                        {Number(item.itemsSold.toFixed(2)).toLocaleString()} units · Profit +
+                        {formatCurrency(item.totalProfit, settings.currencySymbol)} · Avg{' '}
+                        {formatCurrency(item.avgOrder, settings.currencySymbol)}
                       </span>
                     )}
                     <span className="font-mono text-[10px] text-slate-500 shrink-0 ml-2">

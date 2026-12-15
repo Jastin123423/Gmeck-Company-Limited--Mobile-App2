@@ -49,7 +49,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenDrawer }) => {
   const isAdmin = isPlatformAdmin(currentUser);
   const isShopAdm = isShopAdmin(currentUser);
   const managedShops = getAdminManagedShops(currentUser, dbState.shops || []);
-  const sellerPersonalTabs = ['new_sale', 'my_sales', 'receipts', 'settings', 'notifications'];
+  const sellerPersonalTabs = ['new_sale', 'assistant_ranking', 'my_sales', 'receipts', 'settings', 'notifications'];
   const inAdminScopedTab = isShopAdm && !isAdmin && !sellerPersonalTabs.includes(activeTab);
 
   // Sync automatic notifications

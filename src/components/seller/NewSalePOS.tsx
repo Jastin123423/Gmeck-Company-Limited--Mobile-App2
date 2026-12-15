@@ -680,13 +680,13 @@ export const NewSalePOS: React.FC = () => {
           );
         }
 
-        const minSelling = Number(product.sellingPrice) || 0;
+        const minPurchase = Number(product.purchasePrice) || 0;
         let resolvedPrice = it.unitPrice ?? product.sellingPrice;
-        if (minSelling > 0 && resolvedPrice < minSelling) {
+        if (minPurchase > 0 && resolvedPrice + 0.001 < minPurchase) {
           warnings.push(
-            `"${product.name}" cannot be sold below ${formatCurrency(minSelling, settings.currencySymbol)} — adjusted to selling price`
+            `"${product.name}" cannot be sold below purchasing price — adjusted to selling price`
           );
-          resolvedPrice = minSelling;
+          resolvedPrice = product.sellingPrice > 0 ? product.sellingPrice : minPurchase;
         }
 
         const existingIdx = next.findIndex(c => c.product.id === product.id);
@@ -694,7 +694,7 @@ export const NewSalePOS: React.FC = () => {
           const merged = round3(qtyNum(next[existingIdx].quantity) + safeQty);
           const capped = Math.min(merged, product.currentStock);
           const existingPrice = priceNum(next[existingIdx].unitPrice);
-          const nextPrice = it.unitPrice != null ? resolvedPrice : Math.max(existingPrice, minSelling);
+          const nextPrice = it.unitPrice != null ? resolvedPrice : Math.max(existingPrice, minPurchase);
           const updatedItem = {
             ...next[existingIdx],
             quantity: capped,
@@ -850,28 +850,29 @@ export const NewSalePOS: React.FC = () => {
   };
 
   const handlePriceBlur = (productId: string) => {
-    let clampedNotice: { name: string; minPrice: number } | null = null;
+    let clampedNotice: { name: string } | null = null;
     setCart(prev =>
       prev.map(i => {
         if (i.product.id !== productId) return i;
-        const minSelling = Number(i.product.sellingPrice) || 0;
+        const minPurchase = Number(i.product.purchasePrice) || 0;
+        const fallbackPrice = Number(i.product.sellingPrice) > 0 ? i.product.sellingPrice : minPurchase;
         const n = priceNum(i.unitPrice);
         if (i.unitPrice === '' || n <= 0) {
-          return { ...i, unitPrice: minSelling };
+          return { ...i, unitPrice: fallbackPrice };
         }
-        if (minSelling > 0 && n + 0.001 < minSelling) {
-          clampedNotice = { name: i.product.name, minPrice: minSelling };
-          return { ...i, unitPrice: minSelling };
+        if (minPurchase > 0 && n + 0.001 < minPurchase) {
+          clampedNotice = { name: i.product.name };
+          return { ...i, unitPrice: fallbackPrice };
         }
         return { ...i, unitPrice: n };
       })
     );
     if (clampedNotice) {
-      const { name, minPrice } = clampedNotice;
+      const { name } = clampedNotice;
       addToast({
         type: 'warning',
-        title: 'Huwezi Kuuza Chini ya Bei ya Kuuzia',
-        description: `Bei ya chini ya ${name} ni ${formatCurrency(minPrice, settings.currencySymbol)}. Unaweza kuuza kwa bei hiyo au zaidi.`,
+        title: 'Huwezi Kuuza Chini ya Bei ya Kununulia',
+        description: `Bei uliyoweka kwa ${name} ipo chini ya bei ya kununulia. Unaweza kuuza chini ya bei ya kuuzia lakini si chini ya bei ya kununulia.`,
       });
     }
   };
@@ -1430,18 +1431,15 @@ export const NewSalePOS: React.FC = () => {
       return;
     }
 
-    const belowSellingItem = cart.find(i => {
-      const minSelling = Number(i.product.sellingPrice) || 0;
-      return minSelling > 0 && priceNum(i.unitPrice) + 0.001 < minSelling;
+    const belowPurchaseItem = cart.find(i => {
+      const minPurchase = Number(i.product.purchasePrice) || 0;
+      return minPurchase > 0 && priceNum(i.unitPrice) + 0.001 < minPurchase;
     });
-    if (belowSellingItem) {
+    if (belowPurchaseItem) {
       addToast({
         type: 'error',
-        title: 'Bei Chini ya Bei ya Kuuzia',
-        description: `Huwezi kuuza ${belowSellingItem.product.name} chini ya ${formatCurrency(
-          belowSellingItem.product.sellingPrice,
-          settings.currencySymbol
-        )}. Unaweza kuuza kwa bei hiyo au juu zaidi.`,
+        title: 'Bei Chini ya Bei ya Kununulia',
+        description: `Huwezi kuuza ${belowPurchaseItem.product.name} chini ya bei ya kununulia. Tafadhali weka bei ya juu zaidi.`,
       });
       return;
     }
@@ -1809,17 +1807,19 @@ export const NewSalePOS: React.FC = () => {
           </div>
         ) : (
           cart.map(item => {
+            const purchaseRef = Number(item.product.purchasePrice) || 0;
             const sellingRef = Number(item.product.sellingPrice) || 0;
             const proposedRef = Number(item.product.proposedSellingPrice) || 0;
+            const referencePrice = proposedRef > 0 ? proposedRef : sellingRef;
             const unitPriceNum = priceNum(item.unitPrice);
-            const isBelowSellingPrice =
-              sellingRef > 0 && (unitPriceNum <= 0 || unitPriceNum + 0.001 < sellingRef);
-            const isBelowProposed =
-              !isBelowSellingPrice &&
-              proposedRef > sellingRef &&
+            const isBelowPurchasePrice =
+              purchaseRef > 0 && (unitPriceNum <= 0 || unitPriceNum + 0.001 < purchaseRef);
+            const isBelowGuidancePrice =
+              !isBelowPurchasePrice &&
               unitPriceNum > 0 &&
-              unitPriceNum + 0.001 < proposedRef;
-            const isBelowReference = isBelowSellingPrice || isBelowProposed;
+              ((referencePrice > 0 && unitPriceNum + 0.001 < referencePrice) ||
+                (sellingRef > 0 && unitPriceNum + 0.001 < sellingRef));
+            const isBelowReference = isBelowPurchasePrice || isBelowGuidancePrice;
             const decimalUnit = isDecimalUnit(item.product.unit);
             const itemPhotos = getProductPhotos(item.product.id);
             const showProductCamera = isCustomerDetailsActive;
@@ -2000,14 +2000,12 @@ export const NewSalePOS: React.FC = () => {
                   </div>
                 )}
 
-                {isBelowSellingPrice ? (
+                {isBelowPurchasePrice ? (
                   <div className="flex items-center gap-1.5 text-[10px] font-semibold text-rose-400 bg-rose-500/10 px-2 py-1 rounded border border-rose-500/30 mt-1">
                     <AlertTriangle className="w-3 h-3 shrink-0" />
-                    <span>
-                      Huwezi kuuza chini ya bei ya kuuzia ({formatCurrency(sellingRef, settings.currencySymbol)})
-                    </span>
+                    <span>Huwezi kuuza chini ya bei ya kununulia</span>
                   </div>
-                ) : isBelowProposed ? (
+                ) : isBelowGuidancePrice ? (
                   <div className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-2 py-1 rounded border border-amber-500/25 mt-1">
                     <AlertTriangle className="w-3 h-3 shrink-0" />
                     <span>Unauza chini ya Bei elekezi</span>
@@ -2033,9 +2031,9 @@ export const NewSalePOS: React.FC = () => {
           (customerFieldErrors.name && isCustomerNameMissing) ||
             (customerFieldErrors.phone && isCustomerPhoneMissing)
         );
-        const hasItemBelowSellingPrice = cart.some(i => {
-          const minSelling = Number(i.product.sellingPrice) || 0;
-          return minSelling > 0 && priceNum(i.unitPrice) + 0.001 < minSelling;
+        const hasItemBelowPurchasePrice = cart.some(i => {
+          const minPurchase = Number(i.product.purchasePrice) || 0;
+          return minPurchase > 0 && priceNum(i.unitPrice) + 0.001 < minPurchase;
         });
         const isTenderBelowTotal =
           paymentMethod === 'CASH' &&
@@ -2044,7 +2042,7 @@ export const NewSalePOS: React.FC = () => {
           tenderValue + 0.001 < totalAmount;
         const hasValidItems =
           cart.length > 0 &&
-          !hasItemBelowSellingPrice &&
+          !hasItemBelowPurchasePrice &&
           !isTenderBelowTotal &&
           cart.every(
             i =>
@@ -2569,7 +2567,7 @@ export const NewSalePOS: React.FC = () => {
                 ? isBackdatedSale
                   ? 'bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white shadow-amber-600/25'
                   : 'bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white shadow-blue-600/25'
-                : (assistantNameError && isAssistantMissing) || hasCustomerFieldError || hasItemBelowSellingPrice || isTenderBelowTotal
+                : (assistantNameError && isAssistantMissing) || hasCustomerFieldError || hasItemBelowPurchasePrice || isTenderBelowTotal
                   ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/25'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
           }`}
@@ -3077,18 +3075,15 @@ export const NewSalePOS: React.FC = () => {
 
               const belowVoiceItem = payload.items.find(i => {
                 const prod = products.find(p => p.id === i.productId);
-                const minSelling = Number(prod?.sellingPrice) || 0;
-                return minSelling > 0 && i.unitPrice + 0.001 < minSelling;
+                const minPurchase = Number(prod?.purchasePrice) || 0;
+                return minPurchase > 0 && i.unitPrice + 0.001 < minPurchase;
               });
               if (belowVoiceItem) {
                 const prod = products.find(p => p.id === belowVoiceItem.productId);
                 addToast({
                   type: 'error',
-                  title: 'Bei Chini ya Bei ya Kuuzia',
-                  description: `Huwezi kuuza ${prod?.name || 'bidhaa'} chini ya ${formatCurrency(
-                    prod?.sellingPrice || 0,
-                    settings.currencySymbol
-                  )}.`,
+                  title: 'Bei Chini ya Bei ya Kununulia',
+                  description: `Huwezi kuuza ${prod?.name || 'bidhaa'} chini ya bei ya kununulia.`,
                 });
                 return;
               }

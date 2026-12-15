@@ -33,6 +33,7 @@ import {
   Truck,
   Contact,
   SlidersHorizontal,
+  Crown,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PurchaseIcon } from './PurchaseIcon';
@@ -217,6 +218,15 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
       icon: ShoppingCart,
       iconColor: 'text-emerald-400',
       iconBg: 'bg-emerald-500/15',
+      category: 'core',
+    },
+    {
+      id: 'assistant_ranking',
+      label: 'Assistant Ranking',
+      subtitle: 'Mauzo Mengi & Order King',
+      icon: Crown,
+      iconColor: 'text-amber-400',
+      iconBg: 'bg-amber-500/15',
       category: 'core',
     },
     {
@@ -666,6 +676,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
             {(() => {
               const sellerPersonalTabs = [
                 'new_sale',
+                'assistant_ranking',
                 'my_sales',
                 'receipts',
                 'settings',

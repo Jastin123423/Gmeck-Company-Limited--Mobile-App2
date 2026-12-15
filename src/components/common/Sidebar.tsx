@@ -28,6 +28,7 @@ import {
   Truck,
   Contact,
   SlidersHorizontal,
+  Crown,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PurchaseIcon } from './PurchaseIcon';
@@ -194,6 +195,12 @@ export const Sidebar: React.FC = () => {
       label: 'New Sale (POS)',
       icon: ShoppingCart,
       iconColor: 'text-emerald-400',
+    },
+    {
+      id: 'assistant_ranking',
+      label: 'Assistant Ranking',
+      icon: Crown,
+      iconColor: 'text-amber-400',
     },
     {
       id: 'expenses',

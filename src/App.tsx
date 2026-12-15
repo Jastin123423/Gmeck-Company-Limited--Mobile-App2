@@ -21,6 +21,7 @@ import { SellerProducts } from './components/seller/SellerProducts';
 import { SellerSales } from './components/seller/SellerSales';
 import { SellerReceipts } from './components/seller/SellerReceipts';
 import { SellerSettings } from './components/seller/SellerSettings';
+import { SellerAssistantRanking } from './components/seller/SellerAssistantRanking';
 
 // Admin Views
 import { AdminDashboard } from './components/admin/AdminDashboard';
@@ -47,9 +48,10 @@ const MainLayout: React.FC = () => {
   }
 
   const renderActiveView = () => {
-    // Regular Sellers (non-Shop-Admin) have access to NewSalePOS, Color Settings,
-    // and Add Shop Expenses (only when granted by Admin / Shop Admin)
+    // Regular Sellers (non-Shop-Admin) have access to NewSalePOS, Assistant Ranking,
+    // Color Settings, and Add Shop Expenses (only when granted by Admin / Shop Admin)
     if (!hasAdminAccess(currentUser)) {
+      if (activeTab === 'assistant_ranking') return <SellerAssistantRanking />;
       if (activeTab === 'settings') return <SellerSettings />;
       if (activeTab === 'expenses' && currentUser.permissions?.canRecordExpenses) {
         return <AdminExpenses />;
@@ -130,6 +132,8 @@ const MainLayout: React.FC = () => {
           return <SellerSales />;
         case 'receipts':
           return <SellerReceipts />;
+        case 'assistant_ranking':
+          return <SellerAssistantRanking />;
         case 'settings':
           return <SellerSettings />;
         default:

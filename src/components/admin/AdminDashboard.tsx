@@ -176,44 +176,28 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Date Filters */}
-        {!isDashboardHidden && (
-          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold overflow-x-auto max-w-full">
-            {[
-              { id: 'today', label: 'Today' },
-              { id: 'week', label: 'Last 7 Days' },
-              { id: 'month', label: 'This Month' },
-              { id: 'all', label: 'All Time' },
-            ].map(f => (
-              <button
-                key={f.id}
-                onClick={() => setTimeFilter(f.id as any)}
-                className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap ${
-                  timeFilter === f.id
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold overflow-x-auto max-w-full">
+          {[
+            { id: 'today', label: 'Today' },
+            { id: 'week', label: 'Last 7 Days' },
+            { id: 'month', label: 'This Month' },
+            { id: 'all', label: 'All Time' },
+          ].map(f => (
+            <button
+              key={f.id}
+              onClick={() => setTimeFilter(f.id as any)}
+              className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap ${
+                timeFilter === f.id
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {isDashboardHidden ? (
-        <div
-          id="dashboard-hidden-placeholder"
-          className="max-w-lg mx-auto my-12 bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 text-center shadow-xl"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center mx-auto mb-4">
-            <EyeOff className="w-7 h-7" />
-          </div>
-          <h3 className="text-base sm:text-lg font-bold text-white">
-            Dashboard Data Hidden
-          </h3>
-        </div>
-      ) : (
-        <>
       {/* Main KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
         {/* Gross Sales */}
@@ -223,10 +207,23 @@ export const AdminDashboard: React.FC = () => {
             <DollarSign className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-2xl font-bold text-white font-mono">
-            {formatCurrency(summary.totalGrossSales, settings.currencySymbol)}
+            {isDashboardHidden ? (
+              <span className="inline-flex items-center py-0.5 text-slate-400" aria-label="Gross Sales hidden">
+                <EyeOff className="w-6 h-6" />
+              </span>
+            ) : (
+              formatCurrency(summary.totalGrossSales, settings.currencySymbol)
+            )}
           </div>
           <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1">
-            <span>{summary.transactionCount} completed orders</span>
+            {isDashboardHidden ? (
+              <span className="inline-flex items-center gap-1 text-slate-500">
+                <EyeOff className="w-3 h-3" />
+                <span>completed orders</span>
+              </span>
+            ) : (
+              <span>{summary.transactionCount} completed orders</span>
+            )}
           </div>
         </div>
 
@@ -237,10 +234,23 @@ export const AdminDashboard: React.FC = () => {
             <TrendingUp className="w-4 h-4 text-blue-400" />
           </div>
           <div className="text-2xl font-bold text-blue-300 font-mono">
-            {formatCurrency(summary.totalGrossProfit, settings.currencySymbol)}
+            {isDashboardHidden ? (
+              <span className="inline-flex items-center py-0.5 text-slate-400" aria-label="Gross Profit hidden">
+                <EyeOff className="w-6 h-6" />
+              </span>
+            ) : (
+              formatCurrency(summary.totalGrossProfit, settings.currencySymbol)
+            )}
           </div>
           <div className="text-[11px] text-blue-400/80 mt-1 font-medium">
-            Margin: {summary.profitMarginPercent}% of sales
+            {isDashboardHidden ? (
+              <span className="inline-flex items-center gap-1 text-slate-500">
+                <span>Margin:</span>
+                <EyeOff className="w-3 h-3" />
+              </span>
+            ) : (
+              <>Margin: {summary.profitMarginPercent}% of sales</>
+            )}
           </div>
         </div>
 
@@ -562,8 +572,6 @@ export const AdminDashboard: React.FC = () => {
           </>
         )}
       </div>
-        </>
-      )}
     </div>
   );
 };

@@ -55,7 +55,6 @@ export const AdminSettings: React.FC = () => {
   const enableSalesAssistant = Boolean(dbState.settings.enableSalesAssistant);
   const enableCustomerDetails = Boolean(dbState.settings.enableCustomerDetails);
   const [isDashboardHidden, setIsDashboardHidden] = useBrowserHideDashboard();
-  const showDashboardData = !isDashboardHidden;
 
   // Admin username state
   const [adminUsername, setAdminUsername] = useState(currentUser?.username || 'Admin');
@@ -213,14 +212,14 @@ export const AdminSettings: React.FC = () => {
   };
 
   const handleToggleHideDashboard = () => {
-    const nextShow = !showDashboardData;
-    setIsDashboardHidden(!nextShow);
+    const nextHidden = !isDashboardHidden;
+    setIsDashboardHidden(nextHidden);
     addToast({
-      type: nextShow ? 'success' : 'info',
-      title: nextShow ? 'Dashboard Data Shown' : 'Dashboard Data Hidden',
-      description: nextShow
-        ? 'Home dashboard data is now visible in this browser.'
-        : 'Home dashboard data is now hidden in this browser until you turn it back ON.',
+      type: nextHidden ? 'info' : 'success',
+      title: nextHidden ? 'Hide Dashboard: ON' : 'Hide Dashboard: OFF',
+      description: nextHidden
+        ? 'Gross Sales and Gross Profit numbers are now hidden on the Home dashboard in this browser.'
+        : 'Gross Sales and Gross Profit numbers are now visible on the Home dashboard.',
     });
   };
 
@@ -426,11 +425,11 @@ export const AdminSettings: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-                showDashboardData
+                isDashboardHidden
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                  : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
               }`}>
-                {showDashboardData ? <Eye className="w-5 h-5" /> : <EyeOff className="w-5 h-5" />}
+                {isDashboardHidden ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -438,18 +437,18 @@ export const AdminSettings: React.FC = () => {
                     Hide Dashboard
                   </h3>
                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
-                    showDashboardData
+                    isDashboardHidden
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}>
-                    {showDashboardData ? 'ON (Showing)' : 'OFF (Hidden)'}
+                    {isDashboardHidden ? 'ON' : 'OFF'}
                   </span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">
                     This Browser Only
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Turn <span className="text-slate-200 font-medium">OFF</span> to hide Home dashboard figures and transactions on this browser. Turn <span className="text-slate-200 font-medium">ON</span> anytime to show dashboard data again.
+                  Turn <span className="text-slate-200 font-medium">ON</span> to hide <span className="text-slate-200 font-medium">Gross Sales</span> and <span className="text-slate-200 font-medium">Gross Profit</span> numbers on the Home dashboard in this browser. Turn <span className="text-slate-200 font-medium">OFF</span> to show numbers again.
                 </p>
               </div>
             </div>
@@ -458,17 +457,17 @@ export const AdminSettings: React.FC = () => {
               id="toggle-hide-dashboard-btn"
               type="button"
               role="switch"
-              aria-checked={showDashboardData}
+              aria-checked={isDashboardHidden}
               onClick={handleToggleHideDashboard}
               className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/50 self-end sm:self-center ${
-                showDashboardData
+                isDashboardHidden
                   ? 'bg-emerald-600 border-emerald-500'
                   : 'bg-slate-800 border-slate-700'
               }`}
             >
               <span
                 className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-transform ${
-                  showDashboardData ? 'translate-x-7' : 'translate-x-1'
+                  isDashboardHidden ? 'translate-x-7' : 'translate-x-1'
                 }`}
               />
             </button>

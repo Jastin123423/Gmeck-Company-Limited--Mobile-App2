@@ -101,11 +101,11 @@ export class SalesService {
         };
       }
 
-      const minSellingPrice = Number(product.sellingPrice) || 0;
-      if (minSellingPrice > 0 && itemInput.unitPrice + 0.001 < minSellingPrice) {
+      const minPurchasePrice = Number(product.purchasePrice) || 0;
+      if (minPurchasePrice > 0 && itemInput.unitPrice + 0.001 < minPurchasePrice) {
         return {
           success: false,
-          error: `Cannot sell '${product.name}' below its selling price (${minSellingPrice}). You may sell at or above selling price.`,
+          error: `Cannot sell '${product.name}' below its purchasing price.`,
         };
       }
 
