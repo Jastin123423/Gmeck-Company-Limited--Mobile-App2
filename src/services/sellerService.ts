@@ -73,8 +73,11 @@ export class SellerService {
       params.assignedShopIds && params.assignedShopIds.length > 0 ? [...params.assignedShopIds] : [];
     const finalPermissions: SellerPermissions = platformAdmin
       ? { ...(params.permissions || {}) }
-      : shopAdmin && params.permissions?.canRecordExpenses
-        ? { canRecordExpenses: true }
+      : shopAdmin
+        ? {
+            ...(params.permissions?.canRecordExpenses ? { canRecordExpenses: true } : {}),
+            ...(params.permissions?.canSell === false ? { canSell: false } : {}),
+          }
         : {};
 
     if (!platformAdmin) {
@@ -235,10 +238,16 @@ export class SellerService {
     } else if (
       shopAdmin &&
       params.permissions !== undefined &&
-      params.permissions.canRecordExpenses !== undefined
+      (params.permissions.canRecordExpenses !== undefined ||
+        params.permissions.canSell !== undefined)
     ) {
       const nextPerms: SellerPermissions = { ...(seller.permissions || {}) };
-      nextPerms.canRecordExpenses = Boolean(params.permissions.canRecordExpenses);
+      if (params.permissions.canRecordExpenses !== undefined) {
+        nextPerms.canRecordExpenses = Boolean(params.permissions.canRecordExpenses);
+      }
+      if (params.permissions.canSell !== undefined && !isShopAdmin(seller)) {
+        nextPerms.canSell = Boolean(params.permissions.canSell);
+      }
       seller.permissions = nextPerms;
     }
 

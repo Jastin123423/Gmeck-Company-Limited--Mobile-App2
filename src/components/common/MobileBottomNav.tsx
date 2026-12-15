@@ -7,9 +7,10 @@ import {
   Boxes,
   Palette,
   TrendingDown,
+  Crown,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../../utils/permissions';
+import { canUserSell, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../../utils/permissions';
 
 interface MobileBottomNavProps {
   onOpenMenu: () => void;
@@ -22,9 +23,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu }) 
 
   const isSeller = !hasAdminAccess(currentUser);
   const isSellerRole = currentUser.role === 'SELLER';
+  const sellerCanSell = canUserSell(currentUser);
   const sellerCanAddExpenses = Boolean(currentUser.permissions?.canRecordExpenses);
 
-  // Regular Seller: show POS, Expenses (only when granted), Color Settings, and Menu
+  // Regular Seller: show POS (when selling enabled) or Ranking, Expenses (only when granted), Color Settings, and Menu
   if (isSeller) {
     return (
       <nav
@@ -32,21 +34,39 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu }) 
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 safe-bottom px-3 py-1 select-none shadow-2xl"
       >
         <div className="flex items-center justify-around">
-          <button
-            id="mobile-pos-center-btn"
-            onClick={() => setActiveTab('new_sale')}
-            className={`flex-1 flex flex-col items-center justify-center py-1.5 px-2 rounded-xl font-medium transition ${
-              activeTab === 'new_sale'
-                ? 'text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-            style={activeTab === 'new_sale' ? { color: sellerColor.primary } : undefined}
-          >
-            <ShoppingCart
-              className={`w-5 h-5 mb-1 ${activeTab === 'new_sale' ? 'scale-110' : ''} transition-transform`}
-            />
-            <span className="text-[10px] font-semibold tracking-tight leading-none">POS</span>
-          </button>
+          {sellerCanSell ? (
+            <button
+              id="mobile-pos-center-btn"
+              onClick={() => setActiveTab('new_sale')}
+              className={`flex-1 flex flex-col items-center justify-center py-1.5 px-2 rounded-xl font-medium transition ${
+                activeTab === 'new_sale'
+                  ? 'text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+              style={activeTab === 'new_sale' ? { color: sellerColor.primary } : undefined}
+            >
+              <ShoppingCart
+                className={`w-5 h-5 mb-1 ${activeTab === 'new_sale' ? 'scale-110' : ''} transition-transform`}
+              />
+              <span className="text-[10px] font-semibold tracking-tight leading-none">POS</span>
+            </button>
+          ) : (
+            <button
+              id="mobile-seller-ranking-btn"
+              onClick={() => setActiveTab('assistant_ranking')}
+              className={`flex-1 flex flex-col items-center justify-center py-1.5 px-2 rounded-xl font-medium transition ${
+                activeTab === 'assistant_ranking'
+                  ? 'text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+              style={activeTab === 'assistant_ranking' ? { color: sellerColor.primary } : undefined}
+            >
+              <Crown
+                className={`w-5 h-5 mb-1 ${activeTab === 'assistant_ranking' ? 'scale-110' : ''} transition-transform`}
+              />
+              <span className="text-[10px] font-semibold tracking-tight leading-none">Ranking</span>
+            </button>
+          )}
 
           {sellerCanAddExpenses && (
             <button

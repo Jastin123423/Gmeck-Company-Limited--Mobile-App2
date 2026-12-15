@@ -4,7 +4,7 @@ import { generateUUID } from '../utils/crypto';
 import { generateReceiptNumber } from '../utils/formatters';
 import { NotificationService } from './notificationService';
 import { StoreService } from './storeService';
-import { canAccessShopAsAdmin, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import { canAccessShopAsAdmin, canUserSell, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 import {
   compareSalesByAccountingDateDesc,
   extractSaleDateYMD,
@@ -38,6 +38,13 @@ export class SalesService {
     },
     currentUser: User
   ): { success: boolean; sale?: Sale; error?: string } {
+    if (!canUserSell(currentUser)) {
+      return {
+        success: false,
+        error: 'Selling is disabled for your account. Please contact your Admin.',
+      };
+    }
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return {
         success: false,

@@ -219,6 +219,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
       iconColor: 'text-emerald-400',
       iconBg: 'bg-emerald-500/15',
       category: 'core',
+      requiresPermission: 'canSell',
     },
     {
       id: 'assistant_ranking',

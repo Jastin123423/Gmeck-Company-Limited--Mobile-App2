@@ -195,6 +195,7 @@ export const Sidebar: React.FC = () => {
       label: 'New Sale (POS)',
       icon: ShoppingCart,
       iconColor: 'text-emerald-400',
+      requiresPermission: 'canSell',
     },
     {
       id: 'assistant_ranking',

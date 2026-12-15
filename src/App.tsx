@@ -8,7 +8,7 @@ import { ReceiptModal } from './components/common/ReceiptModal';
 import { ToastContainer } from './components/common/ToastContainer';
 import { WelcomeSplash } from './components/common/WelcomeSplash';
 import { LoginView } from './components/auth/LoginView';
-import { getEffectiveSellerPermissions, hasAdminAccess, isShopAdmin } from './utils/permissions';
+import { canUserSell, getEffectiveSellerPermissions, hasAdminAccess, isShopAdmin } from './utils/permissions';
 
 // Common / Shared Independent Modules
 import { DebtManagement } from './components/debt/DebtManagement';
@@ -48,13 +48,21 @@ const MainLayout: React.FC = () => {
   }
 
   const renderActiveView = () => {
-    // Regular Sellers (non-Shop-Admin) have access to NewSalePOS, Assistant Ranking,
-    // Color Settings, and Add Shop Expenses (only when granted by Admin / Shop Admin)
+    // Regular Sellers (non-Shop-Admin) have access to NewSalePOS (when selling is enabled),
+    // Assistant Ranking, Color Settings, and Add Shop Expenses (only when granted by Admin / Shop Admin)
     if (!hasAdminAccess(currentUser)) {
+      const canSell = canUserSell(currentUser);
       if (activeTab === 'assistant_ranking') return <SellerAssistantRanking />;
       if (activeTab === 'settings') return <SellerSettings />;
       if (activeTab === 'expenses' && currentUser.permissions?.canRecordExpenses) {
         return <AdminExpenses />;
+      }
+      if (!canSell) {
+        return currentUser.permissions?.canRecordExpenses ? (
+          <AdminExpenses />
+        ) : (
+          <SellerAssistantRanking />
+        );
       }
       return <NewSalePOS />;
     }

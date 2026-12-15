@@ -6,7 +6,7 @@ import { CloudflareApi } from '../services/cloudflareApi';
 import { User, Sale, ToastMessage, Shop } from '../types';
 import { getColorOption } from '../utils/colors';
 import { generateUUID } from '../utils/crypto';
-import { getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import { canUserSell, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 
 export type StoresSubTab = 'stores' | 'inventory' | 'transfer' | 'list' | 'transfer_view';
 export type InventoryLocationFilter = 'ALL' | 'SHOP' | 'STORE' | 'ADJUST' | 'ADJUSTMENT_LIST';
@@ -94,21 +94,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTab] = useState<string>(() => {
     const initialUser = AuthService.getActiveUser() || AuthService.getRememberedUser();
     if (initialUser && !hasAdminAccess(initialUser)) {
-      return 'new_sale';
+      if (canUserSell(initialUser)) return 'new_sale';
+      if (initialUser.permissions?.canRecordExpenses) return 'expenses';
+      return 'assistant_ranking';
     }
     return 'dashboard';
   });
 
-  // Restrict regular sellers strictly to NewSalePOS, Settings, and Expenses (if granted canRecordExpenses)
+  // Restrict regular sellers strictly to permitted tabs: NewSalePOS (if selling enabled),
+  // Assistant Ranking, Settings, and Expenses (if granted canRecordExpenses)
   useEffect(() => {
     if (currentUser && !hasAdminAccess(currentUser)) {
+      const canSell = canUserSell(currentUser);
       const canAddExpenses = Boolean(currentUser.permissions?.canRecordExpenses);
       const allowed =
-        activeTab === 'new_sale' ||
+        (canSell && activeTab === 'new_sale') ||
+        activeTab === 'assistant_ranking' ||
         activeTab === 'settings' ||
         (canAddExpenses && activeTab === 'expenses');
       if (!allowed) {
-        setActiveTab('new_sale');
+        setActiveTab(canSell ? 'new_sale' : canAddExpenses ? 'expenses' : 'assistant_ranking');
       }
     }
   }, [currentUser, activeTab]);
@@ -535,7 +540,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (
             freshUser.updatedAt !== currentUser.updatedAt ||
             freshUser.name !== currentUser.name ||
-            freshUser.role !== currentUser.role
+            freshUser.role !== currentUser.role ||
+            JSON.stringify(freshUser.permissions || {}) !== JSON.stringify(currentUser.permissions || {})
           ) {
             setCurrentUser(freshUser);
             AuthService.setActiveUser(freshUser);
@@ -679,7 +685,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedShopId(managedShops[0].id);
       }
     } else {
-      setActiveTab('new_sale');
+      const canSell = canUserSell(freshUser);
+      const canAddExpenses = Boolean(freshUser.permissions?.canRecordExpenses);
+      setActiveTab(canSell ? 'new_sale' : canAddExpenses ? 'expenses' : 'assistant_ranking');
       const sellerShops = (dbState.shops || []).filter(
         s => s.status === 'ACTIVE' && (freshUser.assignedShopIds || []).includes(s.id)
       );

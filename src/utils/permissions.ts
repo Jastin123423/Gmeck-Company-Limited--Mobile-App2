@@ -1,6 +1,7 @@
 import { SellerPermissions, Shop, User } from '../types';
 
 export const ALL_SHOP_ADMIN_PERMISSIONS: Omit<SellerPermissions, 'shopAdminShopIds'> = {
+  canSell: true,
   canEditProducts: true,
   canDeleteProducts: true,
   canViewExpenses: true,
@@ -53,6 +54,12 @@ export function getAdminManagedShops(user: User | null | undefined, allShops: Sh
   return allShops.filter(s => managedIds.includes(s.id));
 }
 
+export function canUserSell(user?: User | null): boolean {
+  if (!user) return false;
+  if (hasAdminAccess(user)) return true;
+  return user.permissions?.canSell !== false;
+}
+
 export function getEffectiveSellerPermissions(user?: User | null): SellerPermissions {
   if (!user) return {};
   if (isPlatformAdmin(user)) {
@@ -66,7 +73,10 @@ export function getEffectiveSellerPermissions(user?: User | null): SellerPermiss
       shopAdminShopIds: managedIds,
     };
   }
-  return user.permissions || {};
+  return {
+    ...(user.permissions || {}),
+    canSell: user.permissions?.canSell !== false,
+  };
 }
 
 export function isCustomerDetailsEnabledForShop(

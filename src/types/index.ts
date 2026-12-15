@@ -6,6 +6,7 @@ export type UserStatus = 'ACTIVE' | 'INACTIVE';
 // SELLER PERMISSIONS (GRANULAR ACCESS CONTROL)
 // ==========================================
 export interface SellerPermissions {
+  canSell?: boolean;              // Allow POS selling (defaults to true unless explicitly false)
   canEditProducts?: boolean;      // Edit existing products
   canDeleteProducts?: boolean;    // Delete products
   canViewExpenses?: boolean;      // View expenses
