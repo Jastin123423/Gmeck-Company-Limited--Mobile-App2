@@ -1827,6 +1827,11 @@ async function createPurchase(db: any, purchase: any) {
   const createdAt = purchase.createdAt || nowIso;
   // Always use server write time for updated_at so incremental pulls pick up backdated purchases
   const updatedAt = nowIso;
+  const rawDate = typeof (purchase.date || purchase.purchaseDate) === 'string'
+    ? String(purchase.date || purchase.purchaseDate).trim()
+    : '';
+  const dateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(rawDate);
+  const purchaseDateYMD = dateMatch ? dateMatch[1] : createdAt.slice(0, 10);
 
   const existingPurchase = await db
     .prepare('SELECT id FROM purchases WHERE id = ?')
@@ -1856,7 +1861,7 @@ async function createPurchase(db: any, purchase: any) {
         purchase.storeName || null,
         purchase.supplierName,
         purchase.supplierPhone || null,
-        purchase.date || nowIso.slice(0, 10),
+        purchaseDateYMD,
         purchase.totalAmount || 0,
         purchase.paymentStatus || 'PAID',
         purchase.notes || null,
@@ -1891,7 +1896,7 @@ async function createPurchase(db: any, purchase: any) {
           purchase.storeId || null,
           purchase.storeName || null,
           purchase.supplierName,
-          purchase.date || nowIso.slice(0, 10),
+          purchaseDateYMD,
           purchase.totalAmount || 0,
           purchase.paymentStatus || 'PAID',
           purchase.notes || null,
@@ -1923,7 +1928,7 @@ async function createPurchase(db: any, purchase: any) {
           purchase.shopId,
           purchase.shopName || null,
           purchase.supplierName,
-          purchase.date || nowIso.slice(0, 10),
+          purchaseDateYMD,
           purchase.totalAmount || 0,
           purchase.paymentStatus || 'PAID',
           purchase.notes || null,
@@ -2103,6 +2108,12 @@ async function updatePurchase(db: any, purchase: any) {
     .bind(purchase.id)
     .run();
 
+  const rawUpdateDate = typeof (purchase.date || purchase.purchaseDate) === 'string'
+    ? String(purchase.date || purchase.purchaseDate).trim()
+    : '';
+  const updateDateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(rawUpdateDate);
+  const normalizedUpdateDate = updateDateMatch ? updateDateMatch[1] : null;
+
   try {
     await db
       .prepare(
@@ -2119,7 +2130,7 @@ async function updatePurchase(db: any, purchase: any) {
       .bind(
         purchase.supplierName,
         purchase.supplierPhone || null,
-        purchase.date || null,
+        normalizedUpdateDate,
         purchase.createdAt || null,
         purchase.invoiceNumber || null,
         purchase.paymentStatus || 'PAID',
@@ -2148,7 +2159,7 @@ async function updatePurchase(db: any, purchase: any) {
         )
         .bind(
           purchase.supplierName,
-          purchase.date || null,
+          normalizedUpdateDate,
           purchase.createdAt || null,
           purchase.invoiceNumber || null,
           purchase.paymentStatus || 'PAID',
@@ -2170,7 +2181,7 @@ async function updatePurchase(db: any, purchase: any) {
         )
         .bind(
           purchase.supplierName,
-          purchase.date || null,
+          normalizedUpdateDate,
           purchase.invoiceNumber || null,
           purchase.paymentStatus || 'PAID',
           purchase.notes || null,

@@ -153,12 +153,32 @@ export async function onRequestGet(context: any) {
     }
 
     // ═══════════════════════════════════════════════════════
-    // PURCHASES (includes updated_at so edits & returns re-sync)
+    // PURCHASES (includes updated_at & last_synced_at so backdated purchases, edits & returns always re-sync)
     // ═══════════════════════════════════════════════════════
     try {
       const purchasesResult = hasSince
         ? await env.DB.prepare(
-            "SELECT * FROM purchases WHERE updated_at > ? OR created_at > ? OR updated_at IS NULL OR updated_at = '' ORDER BY created_at DESC"
+            "SELECT * FROM purchases WHERE updated_at > ? OR last_synced_at > ? OR created_at > ? OR updated_at IS NULL OR updated_at = '' ORDER BY date DESC, created_at DESC"
+          )
+            .bind(since, since, since)
+            .all()
+        : await env.DB.prepare('SELECT * FROM purchases ORDER BY date DESC, created_at DESC').all();
+      state.purchases = purchasesResult.results || [];
+
+      const purchaseItemsResult = hasSince
+        ? await env.DB.prepare(`
+            SELECT pi.* FROM purchase_items pi
+            JOIN purchases p ON pi.purchase_id = p.id
+            WHERE p.updated_at > ? OR p.last_synced_at > ? OR p.created_at > ? OR p.updated_at IS NULL OR p.updated_at = ''
+          `)
+            .bind(since, since, since)
+            .all()
+        : await env.DB.prepare('SELECT * FROM purchase_items').all();
+      state.purchaseItems = purchaseItemsResult.results || [];
+    } catch {
+      const purchasesResult = hasSince
+        ? await env.DB.prepare(
+            'SELECT * FROM purchases WHERE last_synced_at > ? OR created_at > ? ORDER BY date DESC, created_at DESC'
           )
             .bind(since, since)
             .all()
@@ -169,23 +189,11 @@ export async function onRequestGet(context: any) {
         ? await env.DB.prepare(`
             SELECT pi.* FROM purchase_items pi
             JOIN purchases p ON pi.purchase_id = p.id
-            WHERE p.updated_at > ? OR p.created_at > ? OR p.updated_at IS NULL OR p.updated_at = ''
+            WHERE p.last_synced_at > ? OR p.created_at > ?
           `)
             .bind(since, since)
             .all()
         : await env.DB.prepare('SELECT * FROM purchase_items').all();
-      state.purchaseItems = purchaseItemsResult.results || [];
-    } catch {
-      const purchasesResult = await env.DB.prepare(
-        'SELECT * FROM purchases WHERE created_at > ?'
-      ).bind(since).all();
-      state.purchases = purchasesResult.results || [];
-
-      const purchaseItemsResult = await env.DB.prepare(`
-        SELECT pi.* FROM purchase_items pi
-        JOIN purchases p ON pi.purchase_id = p.id
-        WHERE p.created_at > ?
-      `).bind(since).all();
       state.purchaseItems = purchaseItemsResult.results || [];
     }
 

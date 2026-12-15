@@ -882,6 +882,9 @@ export class SyncService {
             total: item.total,
           }));
 
+        const rawCloudDate = typeof cloudPurchase.date === 'string' ? cloudPurchase.date.trim() : '';
+        const normalizedCloudDate = /^(\d{4}-\d{2}-\d{2})/.exec(rawCloudDate)?.[1] || rawCloudDate;
+
         const purchaseData = {
           id: cloudPurchase.id,
           purchaseNumber: cloudPurchase.purchase_number,
@@ -891,7 +894,7 @@ export class SyncService {
           storeName: cloudPurchase.store_name || undefined,
           supplierName: cloudPurchase.supplier_name,
           supplierPhone: cloudPurchase.supplier_phone || undefined,
-          date: cloudPurchase.date,
+          date: normalizedCloudDate,
           totalAmount: cloudPurchase.total_amount,
           paymentStatus: cloudPurchase.payment_status,
           notes: cloudPurchase.notes,

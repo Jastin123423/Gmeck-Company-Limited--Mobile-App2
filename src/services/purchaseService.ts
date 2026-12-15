@@ -12,7 +12,7 @@ import { generateUUID } from '../utils/crypto';
 import { generatePurchaseNumber } from '../utils/formatters';
 import { StoreService } from './storeService';
 import { DebtService } from './debtService';
-import { canAccessShopAsAdmin, getShopAdminShopIds, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import { canAccessShopAsAdmin, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 
 export interface PurchaseItemInput {
   productId: string;
@@ -119,16 +119,18 @@ export class PurchaseService {
     },
     currentUser: User
   ): { success: boolean; purchase?: Purchase; createdDebt?: DebtRecord; error?: string } {
-    const resolvedDate = resolvePurchaseDate(params.date);
+    const platformAdmin = isPlatformAdmin(currentUser);
+    const shopAdmin = isShopAdmin(currentUser);
+    const managedShopIds = getShopAdminShopIds(currentUser);
+
+    // Only Platform Admin and Shop Admin can select a previous purchase date
+    const requestedDate = hasAdminAccess(currentUser) ? params.date : undefined;
+    const resolvedDate = resolvePurchaseDate(requestedDate);
     if (!resolvedDate.ok) {
       return { success: false, error: resolvedDate.error };
     }
     const purchaseDateYMD = resolvedDate.dateYMD;
     const purchaseCreatedAt = resolvedDate.createdAtIso;
-
-    const platformAdmin = isPlatformAdmin(currentUser);
-    const shopAdmin = isShopAdmin(currentUser);
-    const managedShopIds = getShopAdminShopIds(currentUser);
 
     const targetShopId =
       params.shopId ||
@@ -440,7 +442,12 @@ export class PurchaseService {
 
     let nextDate = current.date;
     let nextCreatedAt = current.createdAt;
-    if (updates.date && updates.date.trim() && updates.date.trim() !== current.date) {
+    if (
+      hasAdminAccess(currentUser) &&
+      updates.date &&
+      updates.date.trim() &&
+      updates.date.trim() !== current.date
+    ) {
       const resolved = resolvePurchaseDate(updates.date);
       if (!resolved.ok) {
         return { success: false, error: resolved.error };
@@ -1246,12 +1253,20 @@ export class PurchaseService {
       purchases = purchases.filter(p => p.paymentStatus === options.paymentStatus);
     }
 
+    const getPurchaseYMD = (p: Purchase): string => {
+      const raw = typeof p.date === 'string' ? p.date.trim() : '';
+      const prefix = /^(\d{4}-\d{2}-\d{2})/.exec(raw);
+      if (prefix) return prefix[1];
+      const d = new Date(p.createdAt);
+      return !Number.isNaN(d.getTime()) ? toLocalYMD(d) : toLocalYMD(new Date());
+    };
+
     if (options?.startDate) {
-      purchases = purchases.filter(p => p.date >= options.startDate!);
+      purchases = purchases.filter(p => getPurchaseYMD(p) >= options.startDate!);
     }
 
     if (options?.endDate) {
-      purchases = purchases.filter(p => p.date <= options.endDate!);
+      purchases = purchases.filter(p => getPurchaseYMD(p) <= options.endDate!);
     }
 
     return purchases;
