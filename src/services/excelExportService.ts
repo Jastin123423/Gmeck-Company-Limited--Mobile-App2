@@ -2,9 +2,9 @@
 import * as XLSX from 'xlsx';
 import { Capacitor } from '@capacitor/core';
 import { db } from '../db/storage';
-import { BusinessSettings, Product, Store } from '../types';
+import { BusinessSettings, Category, Product, Shop, Store } from '../types';
 import { saveFileCrossPlatform } from '../utils/nativeDownload';
-import type { InventoryExportMeta, InventoryExportRow } from '../utils/pdfExport';
+import type { InventoryExportMeta, InventoryExportRow, ProductsExportMeta } from '../utils/pdfExport';
 
 function writeWorkbookCrossPlatform(wb: XLSX.WorkBook, fileName: string): void {
   if (Capacitor.isNativePlatform()) {
@@ -545,6 +545,196 @@ export class ExcelExportService {
         success: false,
         fileName: '',
         error: err?.message || 'Inventory Excel export failed.',
+      };
+    }
+  }
+
+  public static async exportFilteredProductsReport(
+    products: Product[],
+    shops: Shop[],
+    categories: Category[],
+    settings: BusinessSettings,
+    meta: ProductsExportMeta
+  ): Promise<ExcelExportResult> {
+    try {
+      if (!products || products.length === 0) {
+        return {
+          success: false,
+          fileName: '',
+          error: 'No products match your current filter or search.',
+        };
+      }
+
+      const biz = settings?.businessName || 'Product Catalog';
+      const currency = settings?.currencySymbol || 'TSh';
+      const generatedAt = new Date().toLocaleString();
+
+      const shopNameById = new Map<string, string>(shops.map(s => [s.id, s.name]));
+      const catNameById = new Map<string, string>(categories.map(c => [c.id, c.name]));
+
+      const sortedProducts = [...products].sort((a, b) =>
+        (a.name || '').trim().localeCompare((b.name || '').trim(), undefined, {
+          sensitivity: 'base',
+          numeric: true,
+        })
+      );
+
+      let activeCount = 0;
+      let totalFloorQty = 0;
+      let totalStoreQty = 0;
+      let totalBuyValue = 0;
+      let totalSellValue = 0;
+
+      const headers = [
+        '#',
+        'Product Name',
+        'Variation',
+        'Shop',
+        'Category',
+        'SKU',
+        'Barcode',
+        'Unit',
+        `Buying Price (${currency})`,
+        `Selling Price (${currency})`,
+        'Margin (%)',
+        'Shop Floor Stock',
+        'Store Stock',
+        'Total Stock',
+        'Min Stock',
+        'Status',
+      ];
+
+      const dataRows: (string | number)[][] = sortedProducts.map((p, idx) => {
+        if (p.status === 'ACTIVE') activeCount += 1;
+        const floorQty = Number(p.currentStock || 0);
+        const storeQty = Number(p.storeStock || 0);
+        const totalQty = floorQty + storeQty;
+        const buyPrice = Number(p.purchasePrice || 0);
+        const sellPrice = Number(p.proposedSellingPrice || p.sellingPrice || 0);
+        const marginPct =
+          sellPrice > 0 ? Number((((sellPrice - buyPrice) / sellPrice) * 100).toFixed(1)) : 0;
+
+        totalFloorQty += floorQty;
+        totalStoreQty += storeQty;
+        totalBuyValue += totalQty * buyPrice;
+        totalSellValue += totalQty * sellPrice;
+
+        return [
+          idx + 1,
+          p.name || '',
+          p.variation || '',
+          shopNameById.get(p.shopId || '') || 'Unassigned',
+          catNameById.get(p.categoryId || '') || 'General',
+          p.sku || '',
+          p.barcode || '',
+          p.unit || 'pcs',
+          buyPrice,
+          sellPrice,
+          marginPct,
+          floorQty,
+          storeQty,
+          totalQty,
+          Number(p.minStock || 0),
+          p.status || 'ACTIVE',
+        ];
+      });
+
+      const totalRow: (string | number)[] = [
+        '',
+        `TOTAL (${sortedProducts.length} product${sortedProducts.length === 1 ? '' : 's'})`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        Number(totalBuyValue.toFixed(2)),
+        Number(totalSellValue.toFixed(2)),
+        '',
+        totalFloorQty,
+        totalStoreQty,
+        totalFloorQty + totalStoreQty,
+        '',
+        '',
+      ];
+
+      const reportTitle = meta.categoryLabel
+        ? `Products List - ${meta.categoryLabel}`
+        : meta.isFiltered
+          ? 'Filtered Products Catalog'
+          : 'Products Catalog';
+
+      const mainAoa: (string | number)[][] = [
+        [biz, '', reportTitle],
+        [
+          'Shop Scope',
+          meta.shopLabel,
+          'Category',
+          meta.categoryLabel || 'All Categories',
+          'Generated',
+          generatedAt,
+        ],
+        [],
+        headers,
+        ...dataRows,
+        [],
+        totalRow,
+      ];
+
+      const wsMain = XLSX.utils.aoa_to_sheet(mainAoa);
+      wsMain['!cols'] = autoColWidths([headers, ...dataRows, totalRow]);
+
+      const summaryAoa: (string | number)[][] = [
+        ['Products Export Summary', ''],
+        ['Business Name', biz],
+        ['Report Title', reportTitle],
+        ['Shop Scope', meta.shopLabel],
+        ['Category Filter', meta.categoryLabel || 'All Categories'],
+        ['Status Filter', meta.statusLabel || 'All Statuses'],
+        ['Search Filter', meta.searchQuery || 'None'],
+        ['Currency', currency],
+        ['Generated At', generatedAt],
+        [],
+        ['Metric', 'Value'],
+        ['Total Products Exported', sortedProducts.length],
+        ['Active Products', activeCount],
+        ['Total Shop Floor Units', totalFloorQty],
+        ['Total Store Units', totalStoreQty],
+        ['Total Combined Units', totalFloorQty + totalStoreQty],
+        [`Total Buying Value (${currency})`, Number(totalBuyValue.toFixed(2))],
+        [`Total Selling Value (${currency})`, Number(totalSellValue.toFixed(2))],
+      ];
+
+      const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
+      wsSummary['!cols'] = autoColWidths(summaryAoa);
+
+      const wb = XLSX.utils.book_new();
+      const safeSheetName = (meta.categoryLabel || 'Products')
+        .replace(/[\\/?*[\]:]/g, '')
+        .slice(0, 31) || 'Products';
+      XLSX.utils.book_append_sheet(wb, wsMain, safeSheetName);
+      XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+      const nameParts = ['products', slugifyFileName(meta.shopLabel)];
+      if (meta.categoryLabel) nameParts.push(slugifyFileName(meta.categoryLabel));
+      nameParts.push(todayStamp());
+      const fileName = `${nameParts.join('_')}.xlsx`;
+
+      const saved = await writeWorkbookCrossPlatformAsync(wb, fileName);
+      if (!saved) {
+        return {
+          success: false,
+          fileName,
+          error: 'Could not save Excel file on this device.',
+        };
+      }
+
+      return { success: true, fileName, rowCount: sortedProducts.length };
+    } catch (err: any) {
+      return {
+        success: false,
+        fileName: '',
+        error: err?.message || 'Products Excel export failed.',
       };
     }
   }

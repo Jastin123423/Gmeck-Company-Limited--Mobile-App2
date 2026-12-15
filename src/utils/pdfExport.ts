@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   BusinessSettings,
+  Category,
   InventoryMovement,
   Product,
   Purchase,
@@ -3661,6 +3662,260 @@ export async function printAdjustmentsReportPdf(
     `${period.shortKey}_stock_adjustments_${meta.locationLabel || 'all'}_${dateTag}.pdf`,
     { orientation: 'landscape', paperSize: 'a4' }
   );
+}
+
+// =====================================================================
+// PRODUCTS CATALOG REPORT PDF (AdminProducts.tsx — Category / Filtered)
+// =====================================================================
+export interface ProductsExportMeta {
+  shopLabel: string;
+  categoryLabel?: string;
+  statusLabel?: string;
+  searchQuery?: string;
+  isFiltered: boolean;
+}
+
+export function buildProductsCatalogPdfDoc(
+  products: Product[],
+  shops: Shop[],
+  categories: Category[],
+  settings: BusinessSettings,
+  meta: ProductsExportMeta
+): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const symbol = settings?.currencySymbol || 'TSh';
+  const biz = settings?.businessName || 'Product Catalog';
+
+  const shopNameById = new Map<string, string>(shops.map(s => [s.id, s.name]));
+  const catNameById = new Map<string, string>(categories.map(c => [c.id, c.name]));
+
+  const sortedProducts = [...products].sort((a, b) =>
+    (a.name || '').trim().localeCompare((b.name || '').trim(), undefined, {
+      sensitivity: 'base',
+      numeric: true,
+    })
+  );
+
+  let activeCount = 0;
+  let totalFloorUnits = 0;
+  let totalStoreUnits = 0;
+  let totalBuyValue = 0;
+  let totalSellValue = 0;
+
+  for (const p of sortedProducts) {
+    if (p.status === 'ACTIVE') activeCount += 1;
+    const floor = Number(p.currentStock) || 0;
+    const store = Number(p.storeStock) || 0;
+    const totalUnits = floor + store;
+    const sellPrice = Number(p.proposedSellingPrice || p.sellingPrice) || 0;
+    const buyPrice = Number(p.purchasePrice) || 0;
+    totalFloorUnits += floor;
+    totalStoreUnits += store;
+    totalBuyValue += totalUnits * buyPrice;
+    totalSellValue += totalUnits * sellPrice;
+  }
+
+  const title = meta.categoryLabel
+    ? `Products List - ${meta.categoryLabel}`
+    : meta.isFiltered
+      ? 'Filtered Products Catalog'
+      : 'Products Catalog';
+
+  const filterParts: string[] = [];
+  if (meta.categoryLabel) filterParts.push(`Category: ${meta.categoryLabel}`);
+  if (meta.statusLabel) filterParts.push(`Status: ${meta.statusLabel}`);
+  if (meta.searchQuery) filterParts.push(`Search: "${meta.searchQuery}"`);
+  const filterSummary = filterParts.length > 0 ? filterParts.join(' | ') : 'All Products';
+
+  let y = drawBanner(
+    doc,
+    title,
+    `${biz}${settings?.tagline ? ` | ${settings.tagline}` : ''}`,
+    [
+      `Shop: ${meta.shopLabel}`,
+      `Generated: ${new Date().toLocaleString()}`,
+      settings?.phone ? `Phone: ${settings.phone}` : settings?.address || '',
+    ].filter(Boolean),
+    COLORS.blueDark
+  );
+
+  y = drawMetaStrip(doc, y, [
+    { label: 'Shop Scope', value: meta.shopLabel },
+    { label: 'Category', value: meta.categoryLabel || 'All Categories' },
+    { label: 'Active Filters', value: filterSummary },
+    { label: 'Total Items', value: `${sortedProducts.length} (${activeCount} active)` },
+  ]);
+
+  y = drawKpiRow(doc, y, [
+    {
+      label: 'Products Listed',
+      value: `${sortedProducts.length} (${activeCount} active)`,
+      color: COLORS.navy,
+    },
+    {
+      label: 'Shop Floor Units',
+      value: formatQtyCompact(totalFloorUnits),
+      color: COLORS.blue,
+    },
+    {
+      label: 'Store Units',
+      value: formatQtyCompact(totalStoreUnits),
+      color: COLORS.violet,
+    },
+    {
+      label: 'Total Selling Value',
+      value: formatCurrency(totalSellValue, symbol),
+      color: COLORS.emerald,
+    },
+  ]);
+
+  const rows =
+    sortedProducts.length === 0
+      ? [['-', 'No products match the selected filters.', '-', '-', '-', '-', '-', '-', '-', '-']]
+      : sortedProducts.map((p, idx) => {
+          const shopName = shopNameById.get(p.shopId || '') || 'Unassigned';
+          const catName = catNameById.get(p.categoryId || '') || 'General';
+          const sellPrice = Number(p.proposedSellingPrice || p.sellingPrice) || 0;
+          const buyPrice = Number(p.purchasePrice) || 0;
+          const marginPct =
+            sellPrice > 0 ? `${(((sellPrice - buyPrice) / sellPrice) * 100).toFixed(1)}%` : '0.0%';
+          const nameCell = pdfSafeMultiline([
+            p.variation ? `${p.name} (${p.variation})` : p.name,
+            p.sku ? `SKU: ${p.sku}` : '',
+          ]);
+          return [
+            String(idx + 1),
+            nameCell,
+            pdfSafe(shopName),
+            pdfSafe(catName),
+            pdfSafe(formatCurrency(buyPrice, symbol)),
+            pdfSafe(formatCurrency(sellPrice, symbol)),
+            pdfSafe(marginPct),
+            pdfSafe(`${formatQtyCompact(Number(p.currentStock) || 0)} ${p.unit || 'pcs'}`),
+            pdfSafe(`${formatQtyCompact(Number(p.storeStock) || 0)} ${p.unit || 'pcs'}`),
+            pdfSafe(p.status || 'ACTIVE'),
+          ];
+        });
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 12, right: 12, bottom: 15 },
+    rowPageBreak: 'avoid',
+    head: [
+      [
+        '#',
+        'Product & SKU',
+        'Shop',
+        'Category',
+        'Buying',
+        'Selling',
+        'Margin',
+        'Floor Stock',
+        'Store Stock',
+        'Status',
+      ],
+    ],
+    body: rows,
+    foot:
+      sortedProducts.length > 0
+        ? [
+            [
+              '',
+              `TOTAL (${sortedProducts.length} PRODUCT${sortedProducts.length === 1 ? '' : 'S'})`,
+              '',
+              '',
+              pdfSafe(formatCurrency(totalBuyValue, symbol)),
+              pdfSafe(formatCurrency(totalSellValue, symbol)),
+              '',
+              formatQtyCompact(totalFloorUnits),
+              formatQtyCompact(totalStoreUnits),
+              '',
+            ],
+          ]
+        : undefined,
+    styles: {
+      fontSize: 7.6,
+      cellPadding: { top: 2.5, right: 2.3, bottom: 2.5, left: 2.3 },
+      textColor: COLORS.slate900,
+      overflow: 'linebreak',
+      valign: 'middle',
+      lineColor: COLORS.slate200,
+      lineWidth: 0.2,
+    },
+    headStyles: {
+      fillColor: COLORS.navy,
+      textColor: COLORS.white,
+      fontStyle: 'bold',
+      fontSize: 7.7,
+    },
+    footStyles: {
+      fillColor: COLORS.slate100,
+      textColor: COLORS.slate900,
+      fontStyle: 'bold',
+      fontSize: 7.8,
+    },
+    alternateRowStyles: { fillColor: COLORS.slate50 },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center', textColor: COLORS.slate500 },
+      1: { cellWidth: 68, fontStyle: 'bold' },
+      2: { cellWidth: 32 },
+      3: { cellWidth: 30 },
+      4: { cellWidth: 25, halign: 'right', textColor: COLORS.slate700 },
+      5: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 18, halign: 'right', textColor: COLORS.emerald, fontStyle: 'bold' },
+      7: { cellWidth: 23, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 23, halign: 'right', textColor: COLORS.blueDark },
+      9: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 9 && sortedProducts.length > 0) {
+        const val = String(data.cell.raw || '').toUpperCase();
+        data.cell.styles.textColor = val === 'ACTIVE' ? COLORS.emerald : COLORS.rose;
+      }
+    },
+  });
+
+  applyPageFooters(
+    doc,
+    `${biz} - ${title} (${meta.shopLabel}${meta.categoryLabel ? ` | ${meta.categoryLabel}` : ''})`
+  );
+  return doc;
+}
+
+export async function downloadProductsCatalogPdf(
+  products: Product[],
+  shops: Shop[],
+  categories: Category[],
+  settings: BusinessSettings,
+  meta: ProductsExportMeta
+): Promise<boolean> {
+  const doc = buildProductsCatalogPdfDoc(products, shops, categories, settings, meta);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const scopeTag = meta.categoryLabel
+    ? `${meta.shopLabel}_${meta.categoryLabel}`
+    : meta.shopLabel || 'all_shops';
+  return triggerPdfDownload(doc, `products_${scopeTag}_${stamp}.pdf`);
+}
+
+export async function printProductsCatalogPdf(
+  products: Product[],
+  shops: Shop[],
+  categories: Category[],
+  settings: BusinessSettings,
+  meta: ProductsExportMeta
+): Promise<PrintPdfResult> {
+  const doc = buildProductsCatalogPdfDoc(products, shops, categories, settings, meta);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const scopeTag = meta.categoryLabel
+    ? `${meta.shopLabel}_${meta.categoryLabel}`
+    : meta.shopLabel || 'all_shops';
+  const jobTitle = meta.categoryLabel
+    ? `Products - ${meta.categoryLabel} (${meta.shopLabel})`
+    : `Products Catalog - ${meta.shopLabel}`;
+  return triggerPdfPrint(doc, jobTitle, `products_${scopeTag}_${stamp}.pdf`, {
+    orientation: 'landscape',
+    paperSize: 'a4',
+  });
 }
 
 
