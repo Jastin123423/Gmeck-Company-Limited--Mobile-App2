@@ -407,6 +407,14 @@ export interface Expense {
   createdAt: string;
 }
 
+export interface AssistantPrizeDayConfig {
+  faidaTarget: number;
+  faidaPrize: number;
+  unitTarget: number;
+  unitPrize: number;
+  updatedAt?: string;
+}
+
 export interface BusinessSettings {
   businessName: string;
   tagline: string;
@@ -430,6 +438,7 @@ export interface BusinessSettings {
   assistantFaidaPrize?: number;
   assistantUnitTarget?: number;
   assistantUnitPrize?: number;
+  assistantPrizeHistory?: Record<string, AssistantPrizeDayConfig>;
 }
 
 export interface CustomerRecordItem {

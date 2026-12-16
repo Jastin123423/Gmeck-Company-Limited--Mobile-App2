@@ -2,6 +2,7 @@
 import { db } from '../db/storage';
 import { SaleEditRequest, SyncQueueItem, User } from '../types';
 import { extractSaleDateYMD } from '../utils/saleDate';
+import { sanitizeAssistantPrizeHistory } from '../utils/assistantChallenge';
 import { CloudflareApi } from './cloudflareApi';
 
 const SALE_DATE_BACKFILL_KEY = 'omnibiz_saledate_backfill_v1';
@@ -1272,6 +1273,14 @@ export class SyncService {
           : cloudData.settings.assistantUnitPrize;
       if (rawUnitPrize !== undefined)
         mergedSettings.assistantUnitPrize = Math.max(0, Number(rawUnitPrize) || 0);
+
+      const rawPrizeHistory =
+        cloudData.settings.assistant_prize_history !== undefined
+          ? cloudData.settings.assistant_prize_history
+          : cloudData.settings.assistantPrizeHistory;
+      if (rawPrizeHistory !== undefined) {
+        mergedSettings.assistantPrizeHistory = sanitizeAssistantPrizeHistory(rawPrizeHistory);
+      }
 
       db.saveSettings(mergedSettings);
     }

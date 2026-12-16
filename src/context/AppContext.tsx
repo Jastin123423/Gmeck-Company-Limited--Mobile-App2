@@ -6,6 +6,7 @@ import { CloudflareApi } from '../services/cloudflareApi';
 import { User, Sale, ToastMessage, Shop } from '../types';
 import { getColorOption } from '../utils/colors';
 import { generateUUID } from '../utils/crypto';
+import { sanitizeAssistantPrizeHistory } from '../utils/assistantChallenge';
 import { canUserSell, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 
 export type StoresSubTab = 'stores' | 'inventory' | 'transfer' | 'list' | 'transfer_view';
@@ -473,6 +474,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    const rawPrizeHistory =
+      cloudSettings.assistant_prize_history !== undefined
+        ? cloudSettings.assistant_prize_history
+        : cloudSettings.assistantPrizeHistory;
+    if (rawPrizeHistory !== undefined) {
+      const cleanHistory = sanitizeAssistantPrizeHistory(rawPrizeHistory);
+      if (
+        JSON.stringify(localSettings.assistantPrizeHistory || {}) !==
+        JSON.stringify(cleanHistory)
+      ) {
+        merged.assistantPrizeHistory = cleanHistory;
+        changed = true;
+      }
+    }
+
     if (changed) {
       db.saveSettings(merged);
       setDbState({ ...db.getState() });
@@ -798,7 +814,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     newSettings: any
   ): Promise<{ success: boolean; error?: string }> => {
     const currentSettings = db.getSettings();
-    const { customerDetailsByShopPatch, ...restSettings } = newSettings || {};
+    const {
+      customerDetailsByShopPatch,
+      assistantPrizeHistoryPatch,
+      ...restSettings
+    } = newSettings || {};
     const hasShopPatch =
       Boolean(customerDetailsByShopPatch) && typeof customerDetailsByShopPatch === 'object';
     const hasExplicitShopMap = restSettings.customerDetailsByShop !== undefined;
@@ -812,20 +832,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? restSettings.customerDetailsByShop
         : currentSettings.customerDetailsByShop;
 
+    const hasPrizeHistoryPatch =
+      Boolean(assistantPrizeHistoryPatch) && typeof assistantPrizeHistoryPatch === 'object';
+    const hasExplicitPrizeHistory = restSettings.assistantPrizeHistory !== undefined;
+
+    const mergedPrizeHistory = (() => {
+      if (hasPrizeHistoryPatch) {
+        const base = sanitizeAssistantPrizeHistory(currentSettings.assistantPrizeHistory);
+        const patch = sanitizeAssistantPrizeHistory(assistantPrizeHistoryPatch, {
+          keepEmptyEntries: true,
+        });
+        const next = { ...base };
+        for (const [dateKey, entry] of Object.entries(patch)) {
+          if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
+            delete next[dateKey];
+          } else {
+            next[dateKey] = entry;
+          }
+        }
+        return next;
+      }
+      if (hasExplicitPrizeHistory) {
+        return sanitizeAssistantPrizeHistory(restSettings.assistantPrizeHistory);
+      }
+      return currentSettings.assistantPrizeHistory;
+    })();
+
     const updatedSettings = {
       ...currentSettings,
       ...restSettings,
       ...(mergedShopMap !== undefined ? { customerDetailsByShop: mergedShopMap } : {}),
+      ...(mergedPrizeHistory !== undefined ? { assistantPrizeHistory: mergedPrizeHistory } : {}),
     };
     db.saveSettings(updatedSettings);
 
-    // Never send a stale customerDetailsByShop map when caller didn't change per-shop flags
-    const { customerDetailsByShop: _omitStaleMap, ...baseSyncSettings } = updatedSettings;
+    // Never send stale maps when caller didn't change them
+    const {
+      customerDetailsByShop: _omitStaleMap,
+      assistantPrizeHistory: _omitStalePrizeHistory,
+      ...baseSyncSettings
+    } = updatedSettings;
     const syncPayload: any = {
       ...baseSyncSettings,
       ...(hasShopPatch ? { customerDetailsByShopPatch } : {}),
       ...(hasExplicitShopMap && !hasShopPatch
         ? { customerDetailsByShop: restSettings.customerDetailsByShop }
+        : {}),
+      ...(hasPrizeHistoryPatch ? { assistantPrizeHistoryPatch } : {}),
+      ...(hasExplicitPrizeHistory && !hasPrizeHistoryPatch
+        ? { assistantPrizeHistory: mergedPrizeHistory }
         : {}),
     };
 
@@ -855,14 +910,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const canonical = res?.settings;
         if (canonical && typeof canonical === 'object') {
           applyCloudSettingsRow(canonical);
-          if (
+          const missingShopMap =
             hasShopPatch &&
             canonical.customer_details_by_shop === undefined &&
-            canonical.customerDetailsByShop === undefined
-          ) {
+            canonical.customerDetailsByShop === undefined;
+          const missingPrizeHistory =
+            hasPrizeHistoryPatch &&
+            canonical.assistant_prize_history === undefined &&
+            canonical.assistantPrizeHistory === undefined;
+          if (missingShopMap || missingPrizeHistory) {
             enqueueFallback();
           }
-        } else if (hasShopPatch) {
+        } else if (hasShopPatch || hasPrizeHistoryPatch) {
           enqueueFallback();
         }
         return { success: true };

@@ -4,7 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { getLocalYMD, isSaleInDateRange } from '../../utils/saleDate';
 import { hasAdminAccess } from '../../utils/permissions';
 import { formatCurrency } from '../../utils/formatters';
-import { computeTargetProgress, getAssistantTargets } from '../../utils/assistantChallenge';
+import { computeTargetProgress, getAssistantTargetsForDate } from '../../utils/assistantChallenge';
 
 type RankMode = 'mauzo' | 'order_king';
 
@@ -22,7 +22,11 @@ export const SellerAssistantRanking: React.FC = () => {
 
   const settings = dbState.settings;
   const currencySymbol = settings?.currencySymbol || 'TSh';
-  const targets = useMemo(() => getAssistantTargets(settings), [settings]);
+  const todayYMD = getLocalYMD(new Date());
+  const targets = useMemo(
+    () => getAssistantTargetsForDate(settings, todayYMD),
+    [settings, todayYMD]
+  );
   const hasAnyTarget = targets.faidaTarget > 0 || targets.unitTarget > 0;
 
   const accessibleShops = useMemo(() => {
@@ -43,7 +47,6 @@ export const SellerAssistantRanking: React.FC = () => {
     return shopFilter;
   }, [accessibleShops, shopFilter]);
 
-  const todayYMD = getLocalYMD(new Date());
   const rankRange = useMemo(
     () => ({ from: todayYMD, to: todayYMD }),
     [todayYMD]

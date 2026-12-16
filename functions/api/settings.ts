@@ -25,6 +25,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
   hasAssistantFaidaPrize: boolean;
   hasAssistantUnitTarget: boolean;
   hasAssistantUnitPrize: boolean;
+  hasAssistantPrizeHistory: boolean;
 }> {
   let cols = new Set<string>();
   try {
@@ -41,6 +42,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
       hasAssistantFaidaPrize: false,
       hasAssistantUnitTarget: false,
       hasAssistantUnitPrize: false,
+      hasAssistantPrizeHistory: false,
     };
   }
 
@@ -72,6 +74,10 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     [
       'assistant_unit_prize',
       'ALTER TABLE settings ADD COLUMN assistant_unit_prize REAL NOT NULL DEFAULT 0',
+    ],
+    [
+      'assistant_prize_history',
+      "ALTER TABLE settings ADD COLUMN assistant_prize_history TEXT NOT NULL DEFAULT '{}'",
     ],
   ];
 
@@ -107,7 +113,70 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     hasAssistantFaidaPrize: cols.has('assistant_faida_prize'),
     hasAssistantUnitTarget: cols.has('assistant_unit_target'),
     hasAssistantUnitPrize: cols.has('assistant_unit_prize'),
+    hasAssistantPrizeHistory: cols.has('assistant_prize_history'),
   };
+}
+
+const PRIZE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function sanitizeAssistantPrizeHistory(
+  input: unknown,
+  keepEmptyEntries: boolean = false
+): Record<
+  string,
+  {
+    faidaTarget: number;
+    faidaPrize: number;
+    unitTarget: number;
+    unitPrize: number;
+    updatedAt?: string;
+  }
+> {
+  const clean: Record<
+    string,
+    {
+      faidaTarget: number;
+      faidaPrize: number;
+      unitTarget: number;
+      unitPrize: number;
+      updatedAt?: string;
+    }
+  > = {};
+  if (!input) return clean;
+  let obj: any = input;
+  if (typeof input === 'string') {
+    try {
+      obj = JSON.parse(input);
+    } catch {
+      return clean;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return clean;
+
+  let count = 0;
+  for (const [k, rawVal] of Object.entries(obj)) {
+    if (count >= 1000) break;
+    const dateKey = String(k || '').trim();
+    if (!PRIZE_DATE_RE.test(dateKey)) continue;
+    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+    const v: any = rawVal;
+    const faidaTarget = Math.max(0, Number(v.faidaTarget ?? v.faida_target) || 0);
+    const faidaPrize = Math.max(0, Number(v.faidaPrize ?? v.faida_prize) || 0);
+    const unitTarget = Math.max(0, Number(v.unitTarget ?? v.unit_target) || 0);
+    const unitPrize = Math.max(0, Number(v.unitPrize ?? v.unit_prize) || 0);
+    if (!keepEmptyEntries && faidaTarget <= 0 && unitTarget <= 0) continue;
+    clean[dateKey] = {
+      faidaTarget: Number(faidaTarget.toFixed(2)),
+      faidaPrize: Number(faidaPrize.toFixed(2)),
+      unitTarget: Number(unitTarget.toFixed(2)),
+      unitPrize: Number(unitPrize.toFixed(2)),
+      ...(typeof v.updatedAt === 'string' && v.updatedAt.trim()
+        ? { updatedAt: v.updatedAt.trim() }
+        : {}),
+    };
+    count += 1;
+  }
+  return clean;
 }
 
 function sanitizeCustomerDetailsByShop(input: unknown): Record<string, boolean> {
@@ -193,6 +262,7 @@ export async function onRequestPut(context: any) {
       hasAssistantFaidaPrize,
       hasAssistantUnitTarget,
       hasAssistantUnitPrize,
+      hasAssistantPrizeHistory,
     } = await ensureSettingsFeatureColumns(env.DB);
     let existingRow = await env.DB.prepare("SELECT * FROM settings WHERE id = 'global'").first();
     const now = new Date().toISOString();
@@ -348,6 +418,87 @@ export async function onRequestPut(context: any) {
           : Math.max(0, Number(existingRow?.assistant_unit_prize) || 0);
       setClauses.push('assistant_unit_prize = ?');
       params.push(val);
+    }
+    if (hasAssistantPrizeHistory) {
+      const existingHistory = sanitizeAssistantPrizeHistory(
+        existingRow?.assistant_prize_history,
+        false
+      );
+      const hasHistoryPatch = settings.assistantPrizeHistoryPatch !== undefined;
+      const hasFullHistory =
+        settings.assistantPrizeHistory !== undefined ||
+        settings.assistant_prize_history !== undefined;
+      let mergedHistory = { ...existingHistory };
+
+      if (hasHistoryPatch) {
+        const patchMap = sanitizeAssistantPrizeHistory(
+          settings.assistantPrizeHistoryPatch,
+          true
+        );
+        for (const [dateKey, entry] of Object.entries(patchMap)) {
+          if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
+            delete mergedHistory[dateKey];
+          } else {
+            mergedHistory[dateKey] = entry;
+          }
+        }
+      } else if (hasFullHistory) {
+        const incoming = sanitizeAssistantPrizeHistory(
+          settings.assistantPrizeHistory !== undefined
+            ? settings.assistantPrizeHistory
+            : settings.assistant_prize_history,
+          true
+        );
+        for (const [dateKey, entry] of Object.entries(incoming)) {
+          if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
+            delete mergedHistory[dateKey];
+          } else {
+            mergedHistory[dateKey] = entry;
+          }
+        }
+      } else {
+        // Fallback for older clients that only send scalar target/prize fields:
+        // only record onto today's date if any of the 4 target/prize values actually changed.
+        const nextFT =
+          settings.assistantFaidaTarget !== undefined || settings.assistant_faida_target !== undefined
+            ? Math.max(0, Number(settings.assistantFaidaTarget ?? settings.assistant_faida_target) || 0)
+            : Math.max(0, Number(existingRow?.assistant_faida_target) || 0);
+        const nextFP =
+          settings.assistantFaidaPrize !== undefined || settings.assistant_faida_prize !== undefined
+            ? Math.max(0, Number(settings.assistantFaidaPrize ?? settings.assistant_faida_prize) || 0)
+            : Math.max(0, Number(existingRow?.assistant_faida_prize) || 0);
+        const nextUT =
+          settings.assistantUnitTarget !== undefined || settings.assistant_unit_target !== undefined
+            ? Math.max(0, Number(settings.assistantUnitTarget ?? settings.assistant_unit_target) || 0)
+            : Math.max(0, Number(existingRow?.assistant_unit_target) || 0);
+        const nextUP =
+          settings.assistantUnitPrize !== undefined || settings.assistant_unit_prize !== undefined
+            ? Math.max(0, Number(settings.assistantUnitPrize ?? settings.assistant_unit_prize) || 0)
+            : Math.max(0, Number(existingRow?.assistant_unit_prize) || 0);
+
+        const prevFT = Math.max(0, Number(existingRow?.assistant_faida_target) || 0);
+        const prevFP = Math.max(0, Number(existingRow?.assistant_faida_prize) || 0);
+        const prevUT = Math.max(0, Number(existingRow?.assistant_unit_target) || 0);
+        const prevUP = Math.max(0, Number(existingRow?.assistant_unit_prize) || 0);
+
+        if (nextFT !== prevFT || nextFP !== prevFP || nextUT !== prevUT || nextUP !== prevUP) {
+          const todayKey = now.slice(0, 10);
+          if (nextFT <= 0 && nextUT <= 0) {
+            delete mergedHistory[todayKey];
+          } else {
+            mergedHistory[todayKey] = {
+              faidaTarget: Number(nextFT.toFixed(2)),
+              faidaPrize: Number(nextFP.toFixed(2)),
+              unitTarget: Number(nextUT.toFixed(2)),
+              unitPrize: Number(nextUP.toFixed(2)),
+              updatedAt: now,
+            };
+          }
+        }
+      }
+
+      setClauses.push('assistant_prize_history = ?');
+      params.push(JSON.stringify(mergedHistory));
     }
 
     await env.DB.prepare(`UPDATE settings SET ${setClauses.join(', ')} WHERE id = 'global'`)

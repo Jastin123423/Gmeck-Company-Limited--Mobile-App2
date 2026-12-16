@@ -98,6 +98,8 @@ export function getSaleAccountingDate(sale?: SaleDateLike | null): string {
   return getLocalYMD();
 }
 
+export const getSaleEffectiveDateYMD = getSaleAccountingDate;
+
 /**
  * Returns true if the sale's accounting date differs from the local date it was recorded.
  */
