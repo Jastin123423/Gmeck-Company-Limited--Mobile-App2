@@ -207,23 +207,10 @@ export const AdminDashboard: React.FC = () => {
             <DollarSign className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-2xl font-bold text-white font-mono">
-            {isDashboardHidden ? (
-              <span className="inline-flex items-center py-0.5 text-slate-400" aria-label="Gross Sales hidden">
-                <EyeOff className="w-6 h-6" />
-              </span>
-            ) : (
-              formatCurrency(summary.totalGrossSales, settings.currencySymbol)
-            )}
+            {formatCurrency(summary.totalGrossSales, settings.currencySymbol)}
           </div>
           <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1">
-            {isDashboardHidden ? (
-              <span className="inline-flex items-center gap-1 text-slate-500">
-                <EyeOff className="w-3 h-3" />
-                <span>completed orders</span>
-              </span>
-            ) : (
-              <span>{summary.transactionCount} completed orders</span>
-            )}
+            <span>{summary.transactionCount} completed orders</span>
           </div>
         </div>
 

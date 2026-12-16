@@ -29,6 +29,7 @@ import {
   Contact,
   SlidersHorizontal,
   Crown,
+  Trophy,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PurchaseIcon } from './PurchaseIcon';
@@ -201,6 +202,12 @@ export const Sidebar: React.FC = () => {
       id: 'assistant_ranking',
       label: 'Assistant Ranking',
       icon: Crown,
+      iconColor: 'text-amber-400',
+    },
+    {
+      id: 'prize_winners',
+      label: 'Prize Winners',
+      icon: Trophy,
       iconColor: 'text-amber-400',
     },
     {
@@ -438,6 +445,7 @@ export const Sidebar: React.FC = () => {
       badgeColor: 'red',
     },
     { id: 'reports', label: 'Reports & Analytics', icon: BarChart3, iconColor: 'text-fuchsia-400' },
+    { id: 'prize_winners', label: 'Prize Winners', icon: Trophy, iconColor: 'text-amber-400' },
     {
       id: 'sellers',
       label: 'User Management',

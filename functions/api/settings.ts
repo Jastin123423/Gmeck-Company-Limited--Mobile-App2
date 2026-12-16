@@ -21,6 +21,10 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
   hasAssistant: boolean;
   hasCustomerDetails: boolean;
   hasCustomerDetailsByShop: boolean;
+  hasAssistantFaidaTarget: boolean;
+  hasAssistantFaidaPrize: boolean;
+  hasAssistantUnitTarget: boolean;
+  hasAssistantUnitPrize: boolean;
 }> {
   let cols = new Set<string>();
   try {
@@ -33,6 +37,10 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
       hasAssistant: false,
       hasCustomerDetails: false,
       hasCustomerDetailsByShop: false,
+      hasAssistantFaidaTarget: false,
+      hasAssistantFaidaPrize: false,
+      hasAssistantUnitTarget: false,
+      hasAssistantUnitPrize: false,
     };
   }
 
@@ -48,6 +56,22 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     [
       'customer_details_by_shop',
       "ALTER TABLE settings ADD COLUMN customer_details_by_shop TEXT NOT NULL DEFAULT '{}'",
+    ],
+    [
+      'assistant_faida_target',
+      'ALTER TABLE settings ADD COLUMN assistant_faida_target REAL NOT NULL DEFAULT 0',
+    ],
+    [
+      'assistant_faida_prize',
+      'ALTER TABLE settings ADD COLUMN assistant_faida_prize REAL NOT NULL DEFAULT 0',
+    ],
+    [
+      'assistant_unit_target',
+      'ALTER TABLE settings ADD COLUMN assistant_unit_target REAL NOT NULL DEFAULT 0',
+    ],
+    [
+      'assistant_unit_prize',
+      'ALTER TABLE settings ADD COLUMN assistant_unit_prize REAL NOT NULL DEFAULT 0',
     ],
   ];
 
@@ -79,6 +103,10 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     hasAssistant: cols.has('enable_sales_assistant'),
     hasCustomerDetails: cols.has('enable_customer_details'),
     hasCustomerDetailsByShop: cols.has('customer_details_by_shop'),
+    hasAssistantFaidaTarget: cols.has('assistant_faida_target'),
+    hasAssistantFaidaPrize: cols.has('assistant_faida_prize'),
+    hasAssistantUnitTarget: cols.has('assistant_unit_target'),
+    hasAssistantUnitPrize: cols.has('assistant_unit_prize'),
   };
 }
 
@@ -157,8 +185,15 @@ export async function onRequestPut(context: any) {
       return jsonResponse({ success: false, error: 'Invalid settings payload' }, 400);
     }
 
-    const { hasAssistant, hasCustomerDetails, hasCustomerDetailsByShop } =
-      await ensureSettingsFeatureColumns(env.DB);
+    const {
+      hasAssistant,
+      hasCustomerDetails,
+      hasCustomerDetailsByShop,
+      hasAssistantFaidaTarget,
+      hasAssistantFaidaPrize,
+      hasAssistantUnitTarget,
+      hasAssistantUnitPrize,
+    } = await ensureSettingsFeatureColumns(env.DB);
     let existingRow = await env.DB.prepare("SELECT * FROM settings WHERE id = 'global'").first();
     const now = new Date().toISOString();
 
@@ -265,6 +300,54 @@ export async function onRequestPut(context: any) {
           : existingMap;
       setClauses.push('customer_details_by_shop = ?');
       params.push(JSON.stringify(mergedMap));
+    }
+    if (hasAssistantFaidaTarget) {
+      const raw =
+        settings.assistantFaidaTarget !== undefined
+          ? settings.assistantFaidaTarget
+          : settings.assistant_faida_target;
+      const val =
+        raw !== undefined
+          ? Math.max(0, Number(raw) || 0)
+          : Math.max(0, Number(existingRow?.assistant_faida_target) || 0);
+      setClauses.push('assistant_faida_target = ?');
+      params.push(val);
+    }
+    if (hasAssistantFaidaPrize) {
+      const raw =
+        settings.assistantFaidaPrize !== undefined
+          ? settings.assistantFaidaPrize
+          : settings.assistant_faida_prize;
+      const val =
+        raw !== undefined
+          ? Math.max(0, Number(raw) || 0)
+          : Math.max(0, Number(existingRow?.assistant_faida_prize) || 0);
+      setClauses.push('assistant_faida_prize = ?');
+      params.push(val);
+    }
+    if (hasAssistantUnitTarget) {
+      const raw =
+        settings.assistantUnitTarget !== undefined
+          ? settings.assistantUnitTarget
+          : settings.assistant_unit_target;
+      const val =
+        raw !== undefined
+          ? Math.max(0, Number(raw) || 0)
+          : Math.max(0, Number(existingRow?.assistant_unit_target) || 0);
+      setClauses.push('assistant_unit_target = ?');
+      params.push(val);
+    }
+    if (hasAssistantUnitPrize) {
+      const raw =
+        settings.assistantUnitPrize !== undefined
+          ? settings.assistantUnitPrize
+          : settings.assistant_unit_prize;
+      const val =
+        raw !== undefined
+          ? Math.max(0, Number(raw) || 0)
+          : Math.max(0, Number(existingRow?.assistant_unit_prize) || 0);
+      setClauses.push('assistant_unit_prize = ?');
+      params.push(val);
     }
 
     await env.DB.prepare(`UPDATE settings SET ${setClauses.join(', ')} WHERE id = 'global'`)

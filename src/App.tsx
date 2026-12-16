@@ -33,6 +33,7 @@ import { AdminSellers } from './components/admin/AdminSellers';
 import { AdminPurchases } from './components/admin/AdminPurchases';
 import { AdminExpenses } from './components/admin/AdminExpenses';
 import { AdminReports } from './components/admin/AdminReports';
+import { AdminPrizeWinners } from './components/admin/AdminPrizeWinners';
 import { AdminStores } from './components/admin/AdminStores';
 import { AdminDataManagement } from './components/admin/AdminDataManagement';
 import { AdminCustomers } from './components/admin/AdminCustomers';
@@ -53,6 +54,7 @@ const MainLayout: React.FC = () => {
     if (!hasAdminAccess(currentUser)) {
       const canSell = canUserSell(currentUser);
       if (activeTab === 'assistant_ranking') return <SellerAssistantRanking />;
+      if (activeTab === 'prize_winners') return <AdminPrizeWinners />;
       if (activeTab === 'settings') return <SellerSettings />;
       if (activeTab === 'expenses' && currentUser.permissions?.canRecordExpenses) {
         return <AdminExpenses />;
@@ -116,6 +118,11 @@ const MainLayout: React.FC = () => {
             return <AdminReports />;
           }
           return <SellerDashboard />;
+        case 'prize_winners':
+          if (permissions.canViewReports) {
+            return <AdminPrizeWinners />;
+          }
+          return <SellerDashboard />;
         case 'shops':
           // Only if seller has canManageShops permission
           if (permissions.canManageShops) {
@@ -173,6 +180,8 @@ const MainLayout: React.FC = () => {
         return <AdminExpenses />;
       case 'reports':
         return <AdminReports />;
+      case 'prize_winners':
+        return <AdminPrizeWinners />;
       case 'data_management':
         return <AdminDataManagement />;
       case 'customers':

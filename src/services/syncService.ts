@@ -1245,6 +1245,34 @@ export class SyncService {
         mergedSettings.receiptFooterNote =
           cloudData.settings.receipt_footer_note;
 
+      const rawFaidaTarget =
+        cloudData.settings.assistant_faida_target !== undefined
+          ? cloudData.settings.assistant_faida_target
+          : cloudData.settings.assistantFaidaTarget;
+      if (rawFaidaTarget !== undefined)
+        mergedSettings.assistantFaidaTarget = Math.max(0, Number(rawFaidaTarget) || 0);
+
+      const rawFaidaPrize =
+        cloudData.settings.assistant_faida_prize !== undefined
+          ? cloudData.settings.assistant_faida_prize
+          : cloudData.settings.assistantFaidaPrize;
+      if (rawFaidaPrize !== undefined)
+        mergedSettings.assistantFaidaPrize = Math.max(0, Number(rawFaidaPrize) || 0);
+
+      const rawUnitTarget =
+        cloudData.settings.assistant_unit_target !== undefined
+          ? cloudData.settings.assistant_unit_target
+          : cloudData.settings.assistantUnitTarget;
+      if (rawUnitTarget !== undefined)
+        mergedSettings.assistantUnitTarget = Math.max(0, Number(rawUnitTarget) || 0);
+
+      const rawUnitPrize =
+        cloudData.settings.assistant_unit_prize !== undefined
+          ? cloudData.settings.assistant_unit_prize
+          : cloudData.settings.assistantUnitPrize;
+      if (rawUnitPrize !== undefined)
+        mergedSettings.assistantUnitPrize = Math.max(0, Number(rawUnitPrize) || 0);
+
       db.saveSettings(mergedSettings);
     }
 

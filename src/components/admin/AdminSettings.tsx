@@ -218,8 +218,8 @@ export const AdminSettings: React.FC = () => {
       type: nextHidden ? 'info' : 'success',
       title: nextHidden ? 'Hide Dashboard: ON' : 'Hide Dashboard: OFF',
       description: nextHidden
-        ? 'Gross Sales and Gross Profit numbers are now hidden on the Home dashboard in this browser.'
-        : 'Gross Sales and Gross Profit numbers are now visible on the Home dashboard.',
+        ? 'Gross Profit numbers are now hidden on the Home dashboard in this browser (Gross Sales remains visible).'
+        : 'Gross Profit numbers are now visible on the Home dashboard.',
     });
   };
 
@@ -448,7 +448,7 @@ export const AdminSettings: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Turn <span className="text-slate-200 font-medium">ON</span> to hide <span className="text-slate-200 font-medium">Gross Sales</span> and <span className="text-slate-200 font-medium">Gross Profit</span> numbers on the Home dashboard in this browser. Turn <span className="text-slate-200 font-medium">OFF</span> to show numbers again.
+                  Turn <span className="text-slate-200 font-medium">ON</span> to hide <span className="text-slate-200 font-medium">Gross Profit</span> numbers on the Home dashboard in this browser while keeping <span className="text-slate-200 font-medium">Gross Sales</span> visible. Turn <span className="text-slate-200 font-medium">OFF</span> to show numbers again.
                 </p>
               </div>
             </div>

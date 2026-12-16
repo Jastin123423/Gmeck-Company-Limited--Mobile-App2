@@ -20,6 +20,10 @@ import {
   ArrowLeft,
   Trophy,
   Award,
+  Gift,
+  Target,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -28,6 +32,8 @@ import {
 } from '../../services/reportService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { getSaleEffectiveDateObj } from '../../utils/saleDate';
+import { computeTargetProgress, getAssistantTargets } from '../../utils/assistantChallenge';
+import { CloudflareApi } from '../../services/cloudflareApi';
 import {
   downloadFinancialReportPdf,
   downloadPriceDeviationsPdf,
@@ -218,7 +224,7 @@ const MobileSectionHeader: React.FC<{
 // Main Component
 // ─────────────────────────────────────────────────────────────
 export const AdminReports: React.FC = () => {
-  const { currentUser, dbState, addToast } = useApp();
+  const { currentUser, dbState, addToast, updateSettings, setActiveTab } = useApp();
 
   const [incomePeriod, setIncomePeriod] = useState<ReportPeriod>('today');
   const [incomeStart, setIncomeStart] = useState('');
@@ -275,26 +281,43 @@ export const AdminReports: React.FC = () => {
   const [rankEnd, setRankEnd] = useState('');
   const [rankMode, setRankMode] = useState<'mauzo' | 'order_king'>('mauzo');
   const [rankSearch, setRankSearch] = useState('');
+  const [showTargetEditor, setShowTargetEditor] = useState(false);
+  const [faidaTargetInput, setFaidaTargetInput] = useState('');
+  const [faidaPrizeInput, setFaidaPrizeInput] = useState('');
+  const [unitTargetInput, setUnitTargetInput] = useState('');
+  const [unitPrizeInput, setUnitPrizeInput] = useState('');
+  const [isSavingTargets, setIsSavingTargets] = useState(false);
 
-  if (!currentUser) return null;
-  if (!hasAdminAccess(currentUser) && !currentUser.permissions?.canViewReports) return null;
+  const canAccessReports = Boolean(
+    currentUser && (hasAdminAccess(currentUser) || currentUser.permissions?.canViewReports)
+  );
 
   const platformAdmin = isPlatformAdmin(currentUser);
   const shopAdmin = isShopAdmin(currentUser);
   const settings = dbState.settings;
-  const allShops = dbState.shops || [];
-  const shops = platformAdmin
-    ? allShops
-    : shopAdmin
-      ? getAdminManagedShops(currentUser, allShops)
-      : allShops.filter((s: any) => (currentUser.assignedShopIds || []).includes(s.id));
-  const salesAssistantEnabled =
-    Boolean(settings.enableSalesAssistant) ||
-    shops.some((s: any) => Array.isArray(s.assistants) && s.assistants.length > 0);
-  const visibleShopIdSet = new Set(shops.map((s: any) => s.id));
-  const products = (dbState.products || []).filter(
-    (p: any) => platformAdmin || (!!p.shopId && visibleShopIdSet.has(p.shopId))
+  const targets = useMemo(() => getAssistantTargets(settings), [settings]);
+
+  const shops = useMemo(() => {
+    const allShops = dbState.shops || [];
+    if (!currentUser) return [];
+    if (platformAdmin) return allShops;
+    if (shopAdmin) return getAdminManagedShops(currentUser, allShops);
+    return allShops.filter((s: any) => (currentUser.assignedShopIds || []).includes(s.id));
+  }, [dbState.shops, currentUser, platformAdmin, shopAdmin]);
+
+  const salesAssistantEnabled = useMemo(
+    () =>
+      Boolean(settings.enableSalesAssistant) ||
+      shops.some((s: any) => Array.isArray(s.assistants) && s.assistants.length > 0),
+    [settings.enableSalesAssistant, shops]
   );
+
+  const products = useMemo(() => {
+    const visibleShopIdSet = new Set(shops.map((s: any) => s.id));
+    return (dbState.products || []).filter(
+      (p: any) => platformAdmin || (Boolean(p.shopId) && visibleShopIdSet.has(p.shopId))
+    );
+  }, [dbState.products, shops, platformAdmin]);
 
   const effectiveShopFilter = useMemo(() => {
     if (platformAdmin) return shopFilter;
@@ -323,19 +346,87 @@ export const AdminReports: React.FC = () => {
     [pnlPeriod, pnlStart, pnlEnd]
   );
 
-  const incomeSummary = useMemo(() => ReportService.getFinancialSummary(incomeRange, { shopId: effectiveShopFilter }, currentUser) || {}, [incomeRange, currentUser, dbState, effectiveShopFilter]);
-  const shopSummary = useMemo(() => ReportService.getFinancialSummary(shopRange, { shopId: effectiveShopFilter }, currentUser) || {}, [shopRange, currentUser, dbState, effectiveShopFilter]);
-  const productSummary = useMemo(() => ReportService.getFinancialSummary(productRange, { shopId: effectiveShopFilter }, currentUser) || {}, [productRange, currentUser, dbState, effectiveShopFilter]);
-  const sellerSummary = useMemo(() => ReportService.getFinancialSummary(sellerRange, { shopId: effectiveShopFilter }, currentUser) || {}, [sellerRange, currentUser, dbState, effectiveShopFilter]);
-  const assistantSummary = useMemo(() => ReportService.getFinancialSummary(assistantRange, { shopId: effectiveShopFilter }, currentUser) || {}, [assistantRange, currentUser, dbState, effectiveShopFilter]);
-  const rankSummary = useMemo(() => ReportService.getFinancialSummary(rankRange, { shopId: effectiveShopFilter }, currentUser) || {}, [rankRange, currentUser, dbState, effectiveShopFilter]);
-  const deviationSummary = useMemo(() => ReportService.getFinancialSummary(deviationRange, { shopId: effectiveShopFilter }, currentUser) || {}, [deviationRange, currentUser, dbState, effectiveShopFilter]);
+  const incomeSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(incomeRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, incomeRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const shopSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(shopRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, shopRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const productSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(productRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, productRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const sellerSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(sellerRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, sellerRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const assistantSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(assistantRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, assistantRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const rankSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(rankRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, rankRange, currentUser, dbState, effectiveShopFilter]
+  );
+  const deviationSummary = useMemo(
+    () =>
+      canAccessReports && currentUser
+        ? ReportService.getFinancialSummary(deviationRange, { shopId: effectiveShopFilter }, currentUser) || {}
+        : {},
+    [canAccessReports, deviationRange, currentUser, dbState, effectiveShopFilter]
+  );
 
   // Always show all accessible shops in Shop Profit & Loss so every shop's capital, profit & loss can be compared
-  const shopProfitLoss = useMemo(
-    () => ReportService.getShopProfitAndLoss(pnlRange, currentUser, { shopId: 'ALL' }),
-    [pnlRange, currentUser, dbState]
-  );
+  const shopProfitLoss = useMemo(() => {
+    if (!canAccessReports || !currentUser) {
+      return {
+        shops: [],
+        generalCompanyExpenses: 0,
+        totals: {
+          skuCount: 0,
+          totalUnits: 0,
+          floorCapital: 0,
+          storeCapital: 0,
+          totalCapital: 0,
+          expectedRetailValue: 0,
+          salesCount: 0,
+          revenue: 0,
+          costOfGoods: 0,
+          grossProfit: 0,
+          grossMarginPercent: 0,
+          expenses: 0,
+          stockLossUnits: 0,
+          stockLossValue: 0,
+          belowCostSalesLoss: 0,
+          totalLossAndExpenses: 0,
+          netProfit: 0,
+          netMarginPercent: 0,
+          netAfterCompanyExpenses: 0,
+        },
+      };
+    }
+    return ReportService.getShopProfitAndLoss(pnlRange, currentUser, { shopId: 'ALL' });
+  }, [canAccessReports, pnlRange, currentUser, dbState]);
 
   const visiblePnlShops = useMemo(() => {
     let list = [...shopProfitLoss.shops];
@@ -477,7 +568,7 @@ export const AdminReports: React.FC = () => {
   }, [assistantSummary, assistantSearch]);
 
   // ─────────────────────────────────────────────────────────────
-  // Full-Page Assistant Leaderboard (Mauzo Mengi & Order King)
+  // Full-Page Assistant Leaderboard (BINGWA WA FAIDA & ALIYEUZA VITU VINGI)
   // ─────────────────────────────────────────────────────────────
   const assistantLeaderboard = useMemo(() => {
     const sales = ((rankSummary as any).filteredSales || []) as any[];
@@ -532,19 +623,25 @@ export const AdminReports: React.FC = () => {
       rec.totalProfit += saleProfit;
     }
 
-    const normalized = Array.from(byAssistant.values()).map(r => ({
-      key: r.key,
-      assistantName: r.assistantName,
-      sellersLabel: Array.from(r.sellers).join(', ') || 'Seller',
-      shopsLabel: Array.from(r.shops).join(', '),
-      orders: r.orders,
-      itemsSold: r.itemsSold,
-      totalSales: Number(r.totalSales.toFixed(2)),
-      totalProfit: Number(r.totalProfit.toFixed(2)),
-      avgOrder: r.orders > 0 ? Number((r.totalSales / r.orders).toFixed(2)) : 0,
-    }));
+    const normalized = Array.from(byAssistant.values()).map(r => {
+      const safeUnits = Number(r.itemsSold.toFixed(2));
+      const safeProfit = Number(r.totalProfit.toFixed(2));
+      return {
+        key: r.key,
+        assistantName: r.assistantName,
+        sellersLabel: Array.from(r.sellers).join(', ') || 'Seller',
+        shopsLabel: Array.from(r.shops).join(', '),
+        orders: r.orders,
+        itemsSold: safeUnits,
+        totalSales: Number(r.totalSales.toFixed(2)),
+        totalProfit: safeProfit,
+        avgOrder: r.orders > 0 ? Number((r.totalSales / r.orders).toFixed(2)) : 0,
+        faidaProgress: computeTargetProgress(safeProfit, targets.faidaTarget),
+        unitProgress: computeTargetProgress(safeUnits, targets.unitTarget),
+      };
+    });
 
-    // Mauzo Mengi: Rank by Profit first; if tied on Profit, rank by Sales (then orders)
+    // BINGWA WA FAIDA: Rank by Profit first; if tied on Profit, rank by Sales (then orders)
     const mauzoRanked = [...normalized]
       .filter(a => a.orders > 0)
       .sort(
@@ -556,17 +653,21 @@ export const AdminReports: React.FC = () => {
       )
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
-    // Order King: Rank by Number of Orders first (then total sales, then profit)
+    // ALIYEUZA VITU VINGI: Rank by Units Sold first (then orders, total sales, profit)
     const orderKingRanked = [...normalized]
-      .filter(a => a.orders > 0)
+      .filter(a => a.itemsSold > 0)
       .sort(
         (a, b) =>
+          b.itemsSold - a.itemsSold ||
           b.orders - a.orders ||
           b.totalSales - a.totalSales ||
           b.totalProfit - a.totalProfit ||
           a.assistantName.localeCompare(b.assistantName)
       )
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
+
+    const faidaWinnersCount = mauzoRanked.filter(a => a.faidaProgress.won).length;
+    const unitWinnersCount = orderKingRanked.filter(a => a.unitProgress.won).length;
 
     return {
       mauzoRanked,
@@ -575,9 +676,11 @@ export const AdminReports: React.FC = () => {
       topOrderKing: orderKingRanked[0] || null,
       totalAssistants: mauzoRanked.length,
       totalMauzoSales: Number(mauzoRanked.reduce((s, a) => s + a.totalSales, 0).toFixed(2)),
-      totalOrdersCount: orderKingRanked.reduce((s, a) => s + a.orders, 0),
+      totalUnitsCount: Number(orderKingRanked.reduce((s, a) => s + a.itemsSold, 0).toFixed(2)),
+      faidaWinnersCount,
+      unitWinnersCount,
     };
-  }, [rankSummary]);
+  }, [rankSummary, targets.faidaTarget, targets.unitTarget]);
 
   const selectedShopName =
     effectiveShopFilter === 'ALL'
@@ -704,6 +807,8 @@ export const AdminReports: React.FC = () => {
       netImpact: Number((belowImpact + aboveImpact).toFixed(2)),
     };
   }, [allDeviations]);
+
+  if (!canAccessReports) return null;
 
   const DEVIATION_DISPLAY_CAP = 100;
   const visibleDeviations = deviations.slice(0, DEVIATION_DISPLAY_CAP);
@@ -1015,6 +1120,80 @@ export const AdminReports: React.FC = () => {
   // ─────────────────────────────────────────────────────────────
   // Full-Page Assistant Rankings View
   // ─────────────────────────────────────────────────────────────
+  const openTargetEditorWithSaved = () => {
+    setFaidaTargetInput(targets.faidaTarget > 0 ? String(targets.faidaTarget) : '');
+    setFaidaPrizeInput(targets.faidaPrize > 0 ? String(targets.faidaPrize) : '');
+    setUnitTargetInput(targets.unitTarget > 0 ? String(targets.unitTarget) : '');
+    setUnitPrizeInput(targets.unitPrize > 0 ? String(targets.unitPrize) : '');
+    setShowTargetEditor(true);
+  };
+
+  const handleSaveRankTargets = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingTargets) return;
+    setIsSavingTargets(true);
+    const nextFaidaTarget = Math.max(0, Number(faidaTargetInput) || 0);
+    const nextFaidaPrize = Math.max(0, Number(faidaPrizeInput) || 0);
+    const nextUnitTarget = Math.max(0, Number(unitTargetInput) || 0);
+    const nextUnitPrize = Math.max(0, Number(unitPrizeInput) || 0);
+
+    const res = await updateSettings({
+      assistantFaidaTarget: nextFaidaTarget,
+      assistantFaidaPrize: nextFaidaPrize,
+      assistantUnitTarget: nextUnitTarget,
+      assistantUnitPrize: nextUnitPrize,
+    });
+    setIsSavingTargets(false);
+
+    if (!res.success) {
+      addToast({
+        type: 'error',
+        title: 'Save Failed',
+        description: res.error || CloudflareApi.OFFLINE_ERROR_MESSAGE,
+      });
+      return;
+    }
+
+    setShowTargetEditor(false);
+    addToast({
+      type: 'success',
+      title: 'Prize Targets Saved',
+      description: 'Assistants and sellers can now track progress toward winning these prizes.',
+    });
+  };
+
+  const handleClearRankTargets = async () => {
+    if (isSavingTargets) return;
+    setIsSavingTargets(true);
+    const res = await updateSettings({
+      assistantFaidaTarget: 0,
+      assistantFaidaPrize: 0,
+      assistantUnitTarget: 0,
+      assistantUnitPrize: 0,
+    });
+    setIsSavingTargets(false);
+
+    if (!res.success) {
+      addToast({
+        type: 'error',
+        title: 'Clear Failed',
+        description: res.error || CloudflareApi.OFFLINE_ERROR_MESSAGE,
+      });
+      return;
+    }
+
+    setFaidaTargetInput('');
+    setFaidaPrizeInput('');
+    setUnitTargetInput('');
+    setUnitPrizeInput('');
+    setShowTargetEditor(false);
+    addToast({
+      type: 'info',
+      title: 'Prize Targets Cleared',
+      description: 'Target challenges have been removed.',
+    });
+  };
+
   if (showAssistantRankingPage && salesAssistantEnabled) {
     const activeList =
       rankMode === 'mauzo'
@@ -1034,7 +1213,12 @@ export const AdminReports: React.FC = () => {
     const topValue =
       rankMode === 'mauzo'
         ? assistantLeaderboard.topMauzo?.totalProfit || 0
-        : assistantLeaderboard.topOrderKing?.orders || 0;
+        : assistantLeaderboard.topOrderKing?.itemsSold || 0;
+
+    const hasAnyTarget = targets.faidaTarget > 0 || targets.unitTarget > 0;
+    const totalPayoutCommitted =
+      assistantLeaderboard.faidaWinnersCount * targets.faidaPrize +
+      assistantLeaderboard.unitWinnersCount * targets.unitPrize;
 
     return (
       <div
@@ -1043,7 +1227,7 @@ export const AdminReports: React.FC = () => {
       >
         {/* Full-Page Header */}
         <div className="flex flex-col gap-3 pb-4 border-b border-slate-800">
-          <div className="flex items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1069,88 +1253,413 @@ export const AdminReports: React.FC = () => {
               </div>
             </div>
 
-            <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold font-mono shrink-0">
-              {activeList.length} {activeList.length === 1 ? 'Ranked' : 'Ranked'}
-            </span>
-          </div>
-
-          {/* Shop Selector (for multi-shop admins) */}
-          {!(shopAdmin && !platformAdmin && shops.length <= 1) && (
-            <select
-              value={effectiveShopFilter}
-              onChange={e => setShopFilter(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-amber-500"
-            >
-              <option value="ALL">
-                {shopAdmin && !platformAdmin ? 'All Managed Shops' : 'All Shops Combined'}
-              </option>
-              {shops.map((s: any) => (
-                <option key={s.id} value={s.id}>
-                  🏪 {s.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* Period Filter: Day | Week | Month | Custom */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-4 gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
-              {(
-                [
-                  { id: 'today', label: 'Day' },
-                  { id: 'week', label: 'Week' },
-                  { id: 'month', label: 'Month' },
-                  { id: 'custom', label: 'Custom' },
-                ] as const
-              ).map(p => (
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setActiveTab('prize_winners')}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300 text-[11px] font-bold transition"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>Prize Winners</span>
+              </button>
+              {hasAdminAccess(currentUser) && (
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => setRankPeriod(p.id)}
-                  className={`py-2 rounded-lg transition ${
-                    rankPeriod === p.id
-                      ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                      : 'text-slate-400 hover:text-white'
+                  onClick={() => {
+                    if (showTargetEditor) {
+                      setShowTargetEditor(false);
+                    } else {
+                      openTargetEditorWithSaved();
+                    }
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                    showTargetEditor
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
                   }`}
                 >
-                  {p.label}
+                  <Gift className="w-3.5 h-3.5" />
+                  <span>{hasAnyTarget ? 'Edit Targets' : 'Set Targets & Prizes'}</span>
                 </button>
-              ))}
+              )}
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold font-mono shrink-0">
+                {activeList.length} Ranked
+              </span>
             </div>
+          </div>
 
-            {rankPeriod === 'custom' && (
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
-                  <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <input
-                    type="date"
-                    value={rankStart}
-                    onChange={e => setRankStart(e.target.value)}
-                    className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
-                    aria-label="Custom start date"
-                  />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {/* Shop Selector (for multi-shop admins) */}
+            {!(shopAdmin && !platformAdmin && shops.length <= 1) && (
+              <select
+                value={effectiveShopFilter}
+                onChange={e => setShopFilter(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-amber-500"
+              >
+                <option value="ALL">
+                  {shopAdmin && !platformAdmin ? 'All Managed Shops' : 'All Shops Combined'}
+                </option>
+                {shops.map((s: any) => (
+                  <option key={s.id} value={s.id}>
+                    🏪 {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Period Filter: Day | Week | Month | Custom */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-4 gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
+                {(
+                  [
+                    { id: 'today', label: 'Day' },
+                    { id: 'week', label: 'Week' },
+                    { id: 'month', label: 'Month' },
+                    { id: 'custom', label: 'Custom' },
+                  ] as const
+                ).map(p => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setRankPeriod(p.id)}
+                    className={`py-2 rounded-lg transition ${
+                      rankPeriod === p.id
+                        ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {rankPeriod === 'custom' && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
+                <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <input
+                  type="date"
+                  value={rankStart}
+                  onChange={e => setRankStart(e.target.value)}
+                  className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
+                  aria-label="Custom start date"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
+                <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <input
+                  type="date"
+                  value={rankEnd}
+                  onChange={e => setRankEnd(e.target.value)}
+                  className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
+                  aria-label="Custom end date"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Admin Target & Prize Configuration Editor */}
+        {showTargetEditor && hasAdminAccess(currentUser) && (
+          <form
+            onSubmit={handleSaveRankTargets}
+            className="rounded-2xl bg-slate-900 border border-amber-500/40 p-4 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                  <Gift className="w-4 h-4 text-amber-400" />
                 </div>
-                <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
-                  <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <input
-                    type="date"
-                    value={rankEnd}
-                    onChange={e => setRankEnd(e.target.value)}
-                    className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
-                    aria-label="Custom end date"
-                  />
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Configure Prize Targets &amp; Rewards
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Any assistant who achieves a target in the period wins the set prize.
+                  </p>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
+              <button
+                type="button"
+                onClick={() => setShowTargetEditor(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* BINGWA WA FAIDA Target Inputs */}
+              <div className="rounded-xl bg-slate-950 border border-amber-500/25 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                    BINGWA WA FAIDA (Profit)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-medium mb-1">
+                      Target Faida ({settings.currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={faidaTargetInput}
+                      onChange={e => setFaidaTargetInput(e.target.value)}
+                      placeholder="e.g. 200000"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-medium mb-1">
+                      Prize ({settings.currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={faidaPrizeInput}
+                      onChange={e => setFaidaPrizeInput(e.target.value)}
+                      placeholder="e.g. 10000"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+                <div className="text-[11px] text-amber-200/80 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                  {(Number(faidaTargetInput) || 0) > 0
+                    ? `Rule: Hit ${formatCurrency(Number(faidaTargetInput) || 0, settings.currencySymbol)} Faida → Wins ${formatCurrency(Number(faidaPrizeInput) || 0, settings.currencySymbol)}`
+                    : 'Set a Faida target (e.g. 200,000) and prize (e.g. 10,000)'}
+                </div>
+              </div>
+
+              {/* ALIYEUZA VITU VINGI Target Inputs */}
+              <div className="rounded-xl bg-slate-950 border border-emerald-500/25 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                    <Target className="w-3.5 h-3.5 text-emerald-400" />
+                    ALIYEUZA VITU VINGI (Units)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-medium mb-1">
+                      Target Units
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={unitTargetInput}
+                      onChange={e => setUnitTargetInput(e.target.value)}
+                      placeholder="e.g. 50"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 font-medium mb-1">
+                      Prize ({settings.currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={unitPrizeInput}
+                      onChange={e => setUnitPrizeInput(e.target.value)}
+                      placeholder="e.g. 10000"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+                <div className="text-[11px] text-emerald-200/80 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
+                  {(Number(unitTargetInput) || 0) > 0
+                    ? `Rule: Hit ${(Number(unitTargetInput) || 0).toLocaleString()} Units → Wins ${formatCurrency(Number(unitPrizeInput) || 0, settings.currencySymbol)}`
+                    : 'Set a Units target (e.g. 50) and prize (e.g. 10,000)'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {hasAnyTarget && (
+                <button
+                  type="button"
+                  disabled={isSavingTargets}
+                  onClick={handleClearRankTargets}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition disabled:opacity-50"
+                >
+                  Clear Targets
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isSavingTargets}
+                onClick={() => setShowTargetEditor(false)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingTargets}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow transition disabled:opacity-50"
+              >
+                {isSavingTargets ? 'Saving...' : 'Save Targets & Prizes'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Active Prize Challenge Summary Banner (or Setup Prompt) */}
+        {!showTargetEditor && (
+          hasAnyTarget ? (
+            <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/20 border border-amber-500/30 p-3.5 sm:p-4 space-y-3 shadow-lg">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <Gift className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-white tracking-tight truncate">
+                      Active Prize Challenges
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Visible to sellers · Every assistant who hits the target wins
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {totalPayoutCommitted > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold">
+                      Total Prizes Won: {formatCurrency(totalPayoutCommitted, settings.currencySymbol)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className={`grid grid-cols-1 ${
+                  targets.faidaTarget > 0 && targets.unitTarget > 0 ? 'sm:grid-cols-2' : ''
+                } gap-2.5`}
+              >
+                {targets.faidaTarget > 0 && (
+                  <div
+                    onClick={() => setRankMode('mauzo')}
+                    className={`cursor-pointer rounded-xl p-3 border transition ${
+                      rankMode === 'mauzo'
+                        ? 'bg-amber-500/10 border-amber-400/50'
+                        : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        <Trophy className="w-3 h-3 text-amber-400" />
+                        BINGWA WA FAIDA
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
+                        {assistantLeaderboard.faidaWinnersCount}{' '}
+                        {assistantLeaderboard.faidaWinnersCount === 1 ? 'Winner' : 'Winners'}
+                      </span>
+                    </div>
+                    <div className="text-xs sm:text-sm font-extrabold text-white">
+                      Hit {formatCurrency(targets.faidaTarget, settings.currencySymbol)} Faida
+                      {targets.faidaPrize > 0 && (
+                        <span className="text-emerald-400">
+                          {' '}
+                          → Prize {formatCurrency(targets.faidaPrize, settings.currencySymbol)}
+                        </span>
+                      )}
+                    </div>
+                    {assistantLeaderboard.faidaWinnersCount > 0 && targets.faidaPrize > 0 && (
+                      <div className="text-[10px] font-mono text-emerald-300/90 mt-0.5">
+                        Payout:{' '}
+                        {formatCurrency(
+                          assistantLeaderboard.faidaWinnersCount * targets.faidaPrize,
+                          settings.currencySymbol
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {targets.unitTarget > 0 && (
+                  <div
+                    onClick={() => setRankMode('order_king')}
+                    className={`cursor-pointer rounded-xl p-3 border transition ${
+                      rankMode === 'order_king'
+                        ? 'bg-emerald-500/10 border-emerald-400/50'
+                        : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                        <Target className="w-3 h-3 text-emerald-400" />
+                        ALIYEUZA VITU VINGI
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
+                        {assistantLeaderboard.unitWinnersCount}{' '}
+                        {assistantLeaderboard.unitWinnersCount === 1 ? 'Winner' : 'Winners'}
+                      </span>
+                    </div>
+                    <div className="text-xs sm:text-sm font-extrabold text-white">
+                      Hit {targets.unitTarget.toLocaleString()}{' '}
+                      {targets.unitTarget === 1 ? 'Unit' : 'Units'}
+                      {targets.unitPrize > 0 && (
+                        <span className="text-emerald-400">
+                          {' '}
+                          → Prize {formatCurrency(targets.unitPrize, settings.currencySymbol)}
+                        </span>
+                      )}
+                    </div>
+                    {assistantLeaderboard.unitWinnersCount > 0 && targets.unitPrize > 0 && (
+                      <div className="text-[10px] font-mono text-emerald-300/90 mt-0.5">
+                        Payout:{' '}
+                        {formatCurrency(
+                          assistantLeaderboard.unitWinnersCount * targets.unitPrize,
+                          settings.currencySymbol
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            hasAdminAccess(currentUser) && (
+              <div className="rounded-2xl bg-slate-900 border border-dashed border-slate-700 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <Gift className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">
+                      Reward Assistants Who Hit Targets
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Set Faida &amp; Unit targets (e.g. 200,000 Faida → 10,000 prize) so sellers see live winning progress.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openTargetEditorWithSaved}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow transition shrink-0"
+                >
+                  Set Targets &amp; Prizes
+                </button>
+              </div>
+            )
+          )
+        )}
 
         {/* Dual Category Leaders Summary */}
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => setRankMode('mauzo')}
-            className={`text-left p-3 rounded-2xl border transition ${
+            className={`text-left p-3.5 rounded-2xl border transition ${
               rankMode === 'mauzo'
                 ? 'bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-900 border-amber-400/50 shadow-lg shadow-amber-950/20'
                 : 'bg-slate-900 border-slate-800 hover:border-slate-700'
@@ -1158,7 +1667,7 @@ export const AdminReports: React.FC = () => {
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                Mauzo Mengi #1
+                BINGWA WA FAIDA #1
               </span>
               <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
@@ -1181,7 +1690,20 @@ export const AdminReports: React.FC = () => {
                     settings.currencySymbol
                   )}{' '}
                   sales
+                  {targets.faidaTarget > 0
+                    ? ` · ${assistantLeaderboard.topMauzo.faidaProgress.pct}% target`
+                    : ''}
                 </div>
+                {assistantLeaderboard.topMauzo.faidaProgress.won && (
+                  <div className="inline-flex items-center gap-1 mt-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold uppercase">
+                    <Gift className="w-2.5 h-2.5" />
+                    <span>
+                      {targets.faidaPrize > 0
+                        ? `Won ${formatCurrency(targets.faidaPrize, settings.currencySymbol)}`
+                        : 'Target Hit'}
+                    </span>
+                  </div>
+                )}
               </>
             ) : (
               <div className="text-[11px] text-slate-500 mt-1">No sales yet</div>
@@ -1191,7 +1713,7 @@ export const AdminReports: React.FC = () => {
           <button
             type="button"
             onClick={() => setRankMode('order_king')}
-            className={`text-left p-3 rounded-2xl border transition ${
+            className={`text-left p-3.5 rounded-2xl border transition ${
               rankMode === 'order_king'
                 ? 'bg-gradient-to-br from-emerald-500/15 via-slate-900 to-slate-900 border-emerald-400/50 shadow-lg shadow-emerald-950/20'
                 : 'bg-slate-900 border-slate-800 hover:border-slate-700'
@@ -1199,7 +1721,7 @@ export const AdminReports: React.FC = () => {
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                Order King #1
+                ALIYEUZA VITU VINGI #1
               </span>
               <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             </div>
@@ -1209,8 +1731,8 @@ export const AdminReports: React.FC = () => {
                   1. {assistantLeaderboard.topOrderKing.assistantName}
                 </div>
                 <div className="text-[11px] font-mono font-bold text-emerald-400 mt-0.5 truncate">
-                  {assistantLeaderboard.topOrderKing.orders.toLocaleString()}{' '}
-                  {assistantLeaderboard.topOrderKing.orders === 1 ? 'order' : 'orders'}
+                  {assistantLeaderboard.topOrderKing.itemsSold.toLocaleString()}{' '}
+                  {assistantLeaderboard.topOrderKing.itemsSold === 1 ? 'unit' : 'units'}
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
                   {formatCurrency(
@@ -1218,15 +1740,28 @@ export const AdminReports: React.FC = () => {
                     settings.currencySymbol
                   )}{' '}
                   sales
+                  {targets.unitTarget > 0
+                    ? ` · ${assistantLeaderboard.topOrderKing.unitProgress.pct}% target`
+                    : ''}
                 </div>
+                {assistantLeaderboard.topOrderKing.unitProgress.won && (
+                  <div className="inline-flex items-center gap-1 mt-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold uppercase">
+                    <Gift className="w-2.5 h-2.5" />
+                    <span>
+                      {targets.unitPrize > 0
+                        ? `Won ${formatCurrency(targets.unitPrize, settings.currencySymbol)}`
+                        : 'Target Hit'}
+                    </span>
+                  </div>
+                )}
               </>
             ) : (
-              <div className="text-[11px] text-slate-500 mt-1">No orders yet</div>
+              <div className="text-[11px] text-slate-500 mt-1">No units sold yet</div>
             )}
           </button>
         </div>
 
-        {/* Ranking Mode Tabs: Mauzo Mengi | Order King */}
+        {/* Ranking Mode Tabs: BINGWA WA FAIDA | ALIYEUZA VITU VINGI */}
         <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
           <button
             type="button"
@@ -1237,10 +1772,10 @@ export const AdminReports: React.FC = () => {
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Trophy className="w-3.5 h-3.5" />
-            <span>Mauzo Mengi</span>
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">BINGWA WA FAIDA</span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${
                 rankMode === 'mauzo' ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'
               }`}
             >
@@ -1257,10 +1792,10 @@ export const AdminReports: React.FC = () => {
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Crown className="w-3.5 h-3.5" />
-            <span>Order King</span>
+            <Crown className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">ALIYEUZA VITU VINGI</span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${
                 rankMode === 'order_king'
                   ? 'bg-white/20 text-white'
                   : 'bg-slate-800 text-slate-400'
@@ -1290,7 +1825,7 @@ export const AdminReports: React.FC = () => {
             <div className="text-sm font-semibold text-slate-300">
               {rankMode === 'mauzo'
                 ? 'No assistant sales recorded in this period'
-                : 'No assistant orders recorded in this period'}
+                : 'No assistant units sold in this period'}
             </div>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
               Try switching to Week, Month, or Custom dates to view assistant rankings.
@@ -1303,22 +1838,65 @@ export const AdminReports: React.FC = () => {
               const isSecond = item.rank === 2;
               const isThird = item.rank === 3;
               const primaryMetric =
-                rankMode === 'mauzo' ? item.totalProfit : item.orders;
+                rankMode === 'mauzo' ? item.totalProfit : item.itemsSold;
               const pctOfLeader =
-                topValue > 0 ? Math.max(4, Math.min(100, Math.round((primaryMetric / topValue) * 100))) : 100;
+                topValue > 0
+                  ? Math.max(4, Math.min(100, Math.round((primaryMetric / topValue) * 100)))
+                  : 100;
+
+              const activeProgress =
+                rankMode === 'mauzo' ? item.faidaProgress : item.unitProgress;
+              const activePrize =
+                rankMode === 'mauzo' ? targets.faidaPrize : targets.unitPrize;
+
+              const barWidth = activeProgress.hasTarget
+                ? activeProgress.barWidth
+                : isFirst
+                  ? 100
+                  : pctOfLeader;
+              const barPctLabel = activeProgress.hasTarget
+                ? activeProgress.pct
+                : isFirst
+                  ? 100
+                  : pctOfLeader;
+
+              const progressSummaryText = (() => {
+                if (!activeProgress.hasTarget) {
+                  return isFirst ? '100% Leader' : `${pctOfLeader}% of #1`;
+                }
+                if (activeProgress.won) {
+                  return activePrize > 0
+                    ? `Target achieved! Won ${formatCurrency(activePrize, settings.currencySymbol)}`
+                    : 'Target achieved! 100%';
+                }
+                if (rankMode === 'mauzo') {
+                  return `${formatCurrency(item.totalProfit, settings.currencySymbol)} / ${formatCurrency(targets.faidaTarget, settings.currencySymbol)} · ${formatCurrency(activeProgress.remaining, settings.currencySymbol)} left${
+                    activePrize > 0
+                      ? ` to win ${formatCurrency(activePrize, settings.currencySymbol)}`
+                      : ''
+                  }`;
+                }
+                return `${item.itemsSold.toLocaleString()} / ${targets.unitTarget.toLocaleString()} units · ${activeProgress.remaining.toLocaleString()} left${
+                  activePrize > 0
+                    ? ` to win ${formatCurrency(activePrize, settings.currencySymbol)}`
+                    : ''
+                }`;
+              })();
 
               if (isFirst) {
                 return (
                   <div
                     key={item.key}
-                    className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-950/20 to-slate-900 border border-amber-400/60 p-4 shadow-xl shadow-amber-950/30 space-y-3"
+                    className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${
+                      activeProgress.won
+                        ? 'from-emerald-500/20 via-amber-950/20 to-slate-900 border-emerald-400/60'
+                        : 'from-amber-500/20 via-amber-950/20 to-slate-900 border-amber-400/60'
+                    } border p-4 shadow-xl shadow-amber-950/30 space-y-3`}
                   >
-                    {/* Subtle Crown watermark */}
                     <Crown className="w-24 h-24 text-amber-400/10 absolute -right-4 -top-4 rotate-12 pointer-events-none" />
 
                     <div className="relative flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
-                        {/* Crown + #1 Gold Medallion */}
                         <div className="flex flex-col items-center shrink-0">
                           <Crown className="w-5 h-5 text-amber-300 fill-amber-400/40 drop-shadow mb-0.5" />
                           <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-300 via-yellow-400 to-amber-600 text-slate-950 font-black text-base font-mono flex items-center justify-center shadow-lg shadow-amber-500/30 ring-2 ring-amber-200/70">
@@ -1327,12 +1905,24 @@ export const AdminReports: React.FC = () => {
                         </div>
 
                         <div className="min-w-0">
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold uppercase tracking-wider mb-1">
-                            <span>
-                              {rankMode === 'mauzo'
-                                ? 'Top Mauzo Mengi Leader'
-                                : 'Order King Leader'}
-                            </span>
+                          <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold uppercase tracking-wider">
+                              <span>
+                                {rankMode === 'mauzo'
+                                  ? 'Top BINGWA WA FAIDA Leader'
+                                  : 'ALIYEUZA VITU VINGI Leader'}
+                              </span>
+                            </div>
+                            {activeProgress.won && (
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+                                <span>
+                                  {activePrize > 0
+                                    ? `Prize Won · ${formatCurrency(activePrize, settings.currencySymbol)}`
+                                    : 'Target Won'}
+                                </span>
+                              </div>
+                            )}
                           </div>
                           <div className="text-base sm:text-lg font-extrabold text-white leading-tight truncate">
                             1. {item.assistantName}
@@ -1346,17 +1936,16 @@ export const AdminReports: React.FC = () => {
 
                       <div className="text-right shrink-0">
                         <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
-                          {rankMode === 'mauzo' ? 'Total Profit' : 'Total Orders'}
+                          {rankMode === 'mauzo' ? 'Total Profit' : 'Units Sold'}
                         </div>
                         <div className="text-base sm:text-lg font-black font-mono tabular-nums text-amber-300">
                           {rankMode === 'mauzo'
                             ? `+${formatCurrency(item.totalProfit, settings.currencySymbol)}`
-                            : `${item.orders.toLocaleString()} ${item.orders === 1 ? 'order' : 'orders'}`}
+                            : `${item.itemsSold.toLocaleString()} ${item.itemsSold === 1 ? 'unit' : 'units'}`}
                         </div>
                       </div>
                     </div>
 
-                    {/* Champion Metrics Strip */}
                     {rankMode === 'mauzo' ? (
                       <div className="relative grid grid-cols-3 gap-2 pt-2 border-t border-amber-400/20">
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
@@ -1374,7 +1963,7 @@ export const AdminReports: React.FC = () => {
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
                           <div className="text-[10px] text-slate-400">Units Sold</div>
                           <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5">
-                            {Number(item.itemsSold.toFixed(2)).toLocaleString()}
+                            {item.itemsSold.toLocaleString()}
                           </div>
                         </div>
                       </div>
@@ -1387,9 +1976,9 @@ export const AdminReports: React.FC = () => {
                           </div>
                         </div>
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
-                          <div className="text-[10px] text-slate-400">Units Sold</div>
+                          <div className="text-[10px] text-slate-400">Orders</div>
                           <div className="text-xs font-bold font-mono text-blue-300 mt-0.5">
-                            {Number(item.itemsSold.toFixed(2)).toLocaleString()}
+                            {item.orders.toLocaleString()}
                           </div>
                         </div>
                         <div className="bg-slate-950/60 rounded-xl px-2.5 py-2 border border-amber-500/20">
@@ -1401,36 +1990,58 @@ export const AdminReports: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Leader Bar */}
-                    <div className="relative flex items-center gap-2">
-                      <div className="flex-1 h-2 rounded-full bg-slate-950/80 overflow-hidden">
-                        <div className="h-full w-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500" />
+                    <div className="relative space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span
+                          className={
+                            activeProgress.won
+                              ? 'text-emerald-300 font-semibold'
+                              : 'text-amber-100/80'
+                          }
+                        >
+                          {progressSummaryText}
+                        </span>
+                        <span
+                          className={`font-mono font-extrabold shrink-0 ${
+                            activeProgress.won ? 'text-emerald-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {barPctLabel}%
+                        </span>
                       </div>
-                      <span className="text-[10px] font-mono font-bold text-amber-300 shrink-0">
-                        100%
-                      </span>
+                      <div className="h-2 rounded-full bg-slate-950/80 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            activeProgress.won
+                              ? 'bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-400'
+                              : 'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500'
+                          }`}
+                          style={{ width: `${barWidth}%` }}
+                        />
+                      </div>
                     </div>
                   </div>
                 );
               }
 
-              // Ranks #2, #3, #4+
               const badgeStyle = isSecond
                 ? 'bg-gradient-to-br from-slate-200 to-slate-400 text-slate-950 ring-1 ring-slate-200/60'
                 : isThird
                   ? 'bg-gradient-to-br from-amber-600 to-orange-800 text-amber-50 ring-1 ring-amber-500/50'
                   : 'bg-slate-800 text-slate-300 border border-slate-700';
 
-              const cardBorder = isSecond
-                ? 'border-slate-500/40'
-                : isThird
-                  ? 'border-amber-700/40'
-                  : 'border-slate-800';
+              const cardBorder = activeProgress.won
+                ? 'border-emerald-500/50 bg-gradient-to-br from-emerald-950/20 via-slate-900 to-slate-900'
+                : isSecond
+                  ? 'border-slate-500/40 bg-slate-900'
+                  : isThird
+                    ? 'border-amber-700/40 bg-slate-900'
+                    : 'border-slate-800 bg-slate-900';
 
               return (
                 <div
                   key={item.key}
-                  className={`rounded-2xl bg-slate-900 border ${cardBorder} p-3.5 space-y-2.5 shadow-sm`}
+                  className={`rounded-2xl border ${cardBorder} p-3.5 space-y-2.5 shadow-sm`}
                 >
                   <div className="flex items-center justify-between gap-2.5">
                     <div className="flex items-center gap-3 min-w-0">
@@ -1440,8 +2051,20 @@ export const AdminReports: React.FC = () => {
                         #{item.rank}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-bold text-white truncate">
-                          {item.rank}. {item.assistantName}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="text-sm font-bold text-white truncate">
+                            {item.rank}. {item.assistantName}
+                          </div>
+                          {activeProgress.won && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-extrabold uppercase">
+                              <Gift className="w-2.5 h-2.5" />
+                              <span>
+                                {activePrize > 0
+                                  ? `Won ${formatCurrency(activePrize, settings.currencySymbol)}`
+                                  : 'Target Won'}
+                              </span>
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate">
                           Seller: {item.sellersLabel}
@@ -1458,7 +2081,7 @@ export const AdminReports: React.FC = () => {
                       >
                         {rankMode === 'mauzo'
                           ? `+${formatCurrency(item.totalProfit, settings.currencySymbol)}`
-                          : `${item.orders.toLocaleString()} ${item.orders === 1 ? 'order' : 'orders'}`}
+                          : `${item.itemsSold.toLocaleString()} ${item.itemsSold === 1 ? 'unit' : 'units'}`}
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono">
                         {formatCurrency(item.totalSales, settings.currencySymbol)} sales
@@ -1470,29 +2093,45 @@ export const AdminReports: React.FC = () => {
                     {rankMode === 'mauzo' ? (
                       <span>
                         {item.orders} {item.orders === 1 ? 'order' : 'orders'} ·{' '}
-                        {Number(item.itemsSold.toFixed(2)).toLocaleString()} units · Avg{' '}
+                        {item.itemsSold.toLocaleString()} units · Avg{' '}
                         {formatCurrency(item.avgOrder, settings.currencySymbol)}
                       </span>
                     ) : (
                       <span>
-                        {Number(item.itemsSold.toFixed(2)).toLocaleString()} units · Profit +
+                        {item.orders} {item.orders === 1 ? 'order' : 'orders'} · Profit +
                         {formatCurrency(item.totalProfit, settings.currencySymbol)} · Avg{' '}
                         {formatCurrency(item.avgOrder, settings.currencySymbol)}
                       </span>
                     )}
-                    <span className="font-mono text-[10px] text-slate-500 shrink-0 ml-2">
-                      {pctOfLeader}% of #1
+                    <span
+                      className={`font-mono text-[10px] font-bold shrink-0 ml-2 ${
+                        activeProgress.won ? 'text-emerald-300' : 'text-slate-300'
+                      }`}
+                    >
+                      {activeProgress.hasTarget ? `${barPctLabel}% to win` : `${pctOfLeader}% of #1`}
                     </span>
                   </div>
 
+                  {activeProgress.hasTarget && (
+                    <div
+                      className={`text-[10px] ${
+                        activeProgress.won ? 'text-emerald-300 font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {progressSummaryText}
+                    </div>
+                  )}
+
                   <div className="h-1.5 rounded-full bg-slate-950 overflow-hidden">
                     <div
-                      className={`h-full rounded-full ${
-                        rankMode === 'mauzo'
-                          ? 'bg-gradient-to-r from-blue-500 to-cyan-400'
-                          : 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        activeProgress.won
+                          ? 'bg-gradient-to-r from-emerald-400 to-amber-400'
+                          : rankMode === 'mauzo'
+                            ? 'bg-gradient-to-r from-blue-500 to-cyan-400'
+                            : 'bg-gradient-to-r from-emerald-500 to-teal-400'
                       }`}
-                      style={{ width: `${pctOfLeader}%` }}
+                      style={{ width: `${barWidth}%` }}
                     />
                   </div>
                 </div>

@@ -70,7 +70,7 @@ interface AppContextType {
   triggerSync: () => Promise<void>;
   refreshStoresFromCloud: (showFeedback?: boolean) => Promise<{ success: boolean; count: number; error?: string }>;
   // Settings
-  updateSettings: (settings: any) => void;
+  updateSettings: (settings: any) => Promise<{ success: boolean; error?: string }>;
   refreshSettingsFromCloud: () => Promise<void>;
   // Seller color theme
   sellerColor: ReturnType<typeof getColorOption>;
@@ -110,6 +110,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const allowed =
         (canSell && activeTab === 'new_sale') ||
         activeTab === 'assistant_ranking' ||
+        activeTab === 'prize_winners' ||
         activeTab === 'settings' ||
         (canAddExpenses && activeTab === 'expenses');
       if (!allowed) {
@@ -452,6 +453,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    const numericTargetFields: [string, string][] = [
+      ['assistant_faida_target', 'assistantFaidaTarget'],
+      ['assistant_faida_prize', 'assistantFaidaPrize'],
+      ['assistant_unit_target', 'assistantUnitTarget'],
+      ['assistant_unit_prize', 'assistantUnitPrize'],
+    ];
+    for (const [snakeKey, camelKey] of numericTargetFields) {
+      const raw =
+        cloudSettings[snakeKey] !== undefined
+          ? cloudSettings[snakeKey]
+          : cloudSettings[camelKey];
+      if (raw !== undefined) {
+        const nextVal = Math.max(0, Number(raw) || 0);
+        if (Number((localSettings as any)[camelKey] || 0) !== nextVal) {
+          merged[camelKey] = nextVal;
+          changed = true;
+        }
+      }
+    }
+
     if (changed) {
       db.saveSettings(merged);
       setDbState({ ...db.getState() });
@@ -773,7 +794,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateSettings = (newSettings: any) => {
+  const updateSettings = async (
+    newSettings: any
+  ): Promise<{ success: boolean; error?: string }> => {
     const currentSettings = db.getSettings();
     const { customerDetailsByShopPatch, ...restSettings } = newSettings || {};
     const hasShopPatch =
@@ -825,29 +848,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     // Persist immediately via PUT /api/settings when online (avoids concurrent race with pushSync);
-    // only fall back to UPDATE_SETTINGS sync queue if offline, PUT fails, or response omits customer_details_by_shop.
+    // only fall back to UPDATE_SETTINGS sync queue if offline, PUT fails, or response omits expected fields.
     if (CloudflareApi.isOnline()) {
-      CloudflareApi.updateSettings(syncPayload)
-        .then((res: any) => {
-          const canonical = res?.settings;
-          if (canonical && typeof canonical === 'object') {
-            applyCloudSettingsRow(canonical);
-            if (
-              hasShopPatch &&
-              canonical.customer_details_by_shop === undefined &&
-              canonical.customerDetailsByShop === undefined
-            ) {
-              enqueueFallback();
-            }
-          } else if (hasShopPatch) {
+      try {
+        const res: any = await CloudflareApi.updateSettings(syncPayload);
+        const canonical = res?.settings;
+        if (canonical && typeof canonical === 'object') {
+          applyCloudSettingsRow(canonical);
+          if (
+            hasShopPatch &&
+            canonical.customer_details_by_shop === undefined &&
+            canonical.customerDetailsByShop === undefined
+          ) {
             enqueueFallback();
           }
-        })
-        .catch(() => {
+        } else if (hasShopPatch) {
           enqueueFallback();
-        });
+        }
+        return { success: true };
+      } catch {
+        enqueueFallback();
+        return { success: true };
+      }
     } else {
       enqueueFallback();
+      return { success: true };
     }
   };
 

@@ -34,6 +34,7 @@ import {
   Contact,
   SlidersHorizontal,
   Crown,
+  Trophy,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PurchaseIcon } from './PurchaseIcon';
@@ -224,8 +225,17 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
     {
       id: 'assistant_ranking',
       label: 'Assistant Ranking',
-      subtitle: 'Mauzo Mengi & Order King',
+      subtitle: 'BINGWA WA FAIDA & ALIYEUZA VITU VINGI',
       icon: Crown,
+      iconColor: 'text-amber-400',
+      iconBg: 'bg-amber-500/15',
+      category: 'core',
+    },
+    {
+      id: 'prize_winners',
+      label: 'Prize Winners',
+      subtitle: 'Target & Prize Champions',
+      icon: Trophy,
       iconColor: 'text-amber-400',
       iconBg: 'bg-amber-500/15',
       category: 'core',
@@ -509,6 +519,15 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({ isOpen, onClose }) =
       icon: BarChart3,
       iconColor: 'text-fuchsia-400',
       iconBg: 'bg-fuchsia-500/15',
+      category: 'management',
+    },
+    {
+      id: 'prize_winners',
+      label: 'Prize Winners',
+      subtitle: 'Target & Prize Champions',
+      icon: Trophy,
+      iconColor: 'text-amber-400',
+      iconBg: 'bg-amber-500/15',
       category: 'management',
     },
     {

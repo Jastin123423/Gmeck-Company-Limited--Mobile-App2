@@ -426,6 +426,10 @@ export interface BusinessSettings {
   enableSalesAssistant?: boolean;
   enableCustomerDetails?: boolean;
   customerDetailsByShop?: Record<string, boolean>;
+  assistantFaidaTarget?: number;
+  assistantFaidaPrize?: number;
+  assistantUnitTarget?: number;
+  assistantUnitPrize?: number;
 }
 
 export interface CustomerRecordItem {
