@@ -21,6 +21,7 @@ import {
 } from '../../utils/permissions';
 import { formatCurrency } from '../../utils/formatters';
 import {
+  computeTargetProgress,
   getAssistantPrizeRuleForDay,
   getAssistantTargets,
   hasAnyConfiguredPrize,
@@ -275,88 +276,132 @@ export const PrizeWinnersPage: React.FC = () => {
       }
     >();
 
+    const byDayGroups = new Map<string, Array<typeof byAssistantDay extends Map<any, infer V> ? V : never>>();
     for (const dayRec of byAssistantDay.values()) {
-      const dayRule = getAssistantPrizeRuleForDay(dayRec.day, settings, todayYMD);
-      const wonFaida =
-        dayRule.faidaTarget > 0 &&
-        dayRule.faidaPrize > 0 &&
-        dayRec._profit >= dayRule.faidaTarget;
-      const wonUnits =
-        dayRule.unitTarget > 0 &&
-        dayRule.unitPrize > 0 &&
-        dayRec.units >= dayRule.unitTarget;
-
-      if (!wonFaida && !wonUnits) continue;
-
-      const faidaWinCount = wonFaida ? 1 : 0;
-      const unitWinCount = wonUnits ? 1 : 0;
-      const faidaEarned = wonFaida ? dayRule.faidaPrize : 0;
-      const unitEarned = wonUnits ? dayRule.unitPrize : 0;
-      const dayEarned = faidaEarned + unitEarned;
-
-      // Primary seller for this assistant on this day (highest sales -> highest orders)
-      const primarySeller = Array.from(dayRec.sellerContrib.values()).sort(
-        (a, b) => b.sales - a.sales || b.orders - a.orders || a.sellerName.localeCompare(b.sellerName)
-      )[0] || { sellerKey: 'seller', sellerName: 'Seller', sales: 0, orders: 0 };
-
-      // 1. Accumulate Assistant Totals
-      if (!assistantTotals.has(dayRec.assistantKey)) {
-        assistantTotals.set(dayRec.assistantKey, {
-          key: dayRec.assistantKey,
-          assistantName: dayRec.assistantName,
-          sellers: new Set<string>(),
-          shops: new Set<string>(),
-          faidaWins: 0,
-          faidaMoneyWon: 0,
-          unitWins: 0,
-          unitMoneyWon: 0,
-          winningDates: new Set<string>(),
-          ordersInWins: 0,
-        });
+      if (!byDayGroups.has(dayRec.day)) {
+        byDayGroups.set(dayRec.day, []);
       }
-      const asstAcc = assistantTotals.get(dayRec.assistantKey)!;
-      asstAcc.faidaWins += faidaWinCount;
-      asstAcc.faidaMoneyWon += faidaEarned;
-      asstAcc.unitWins += unitWinCount;
-      asstAcc.unitMoneyWon += unitEarned;
-      asstAcc.winningDates.add(dayRec.day);
-      asstAcc.ordersInWins += dayRec.orders;
-      dayRec.sellerContrib.forEach(s => asstAcc.sellers.add(s.sellerName));
-      dayRec.shops.forEach(sh => asstAcc.shops.add(sh));
+      byDayGroups.get(dayRec.day)!.push(dayRec);
+    }
 
-      // 2. Accumulate Seller Totals
-      if (!sellerTotals.has(primarySeller.sellerKey)) {
-        sellerTotals.set(primarySeller.sellerKey, {
-          sellerKey: primarySeller.sellerKey,
-          sellerName: primarySeller.sellerName,
-          shops: new Set<string>(),
-          faidaWins: 0,
-          faidaMoneyWon: 0,
-          unitWins: 0,
-          unitMoneyWon: 0,
-          assistants: new Map(),
-        });
-      }
-      const sellerAcc = sellerTotals.get(primarySeller.sellerKey)!;
-      sellerAcc.faidaWins += faidaWinCount;
-      sellerAcc.faidaMoneyWon += faidaEarned;
-      sellerAcc.unitWins += unitWinCount;
-      sellerAcc.unitMoneyWon += unitEarned;
-      dayRec.shops.forEach(sh => sellerAcc.shops.add(sh));
+    for (const [dayYMD, dayRecs] of byDayGroups.entries()) {
+      const dayRule = getAssistantPrizeRuleForDay(dayYMD, settings, todayYMD);
+      if (dayRule.faidaTarget <= 0 && dayRule.unitTarget <= 0) continue;
 
-      if (!sellerAcc.assistants.has(dayRec.assistantKey)) {
-        sellerAcc.assistants.set(dayRec.assistantKey, {
-          key: dayRec.assistantKey,
-          assistantName: dayRec.assistantName,
-          totalMoneyWon: 0,
-          faidaWins: 0,
-          unitWins: 0,
-        });
+      // Only #1 in BINGWA WA FAIDA (profit -> sales -> orders -> name) wins Faida on this day
+      const topFaida = [...dayRecs]
+        .filter(a => a.orders > 0)
+        .sort(
+          (a, b) =>
+            b._profit - a._profit ||
+            b._sales - a._sales ||
+            b.orders - a.orders ||
+            a.assistantName.localeCompare(b.assistantName)
+        )[0];
+
+      // Only #1 in ALIYEUZA VITU VINGI (units -> orders -> sales -> profit -> name) wins Units on this day
+      const topUnits = [...dayRecs]
+        .filter(a => a.units > 0)
+        .sort(
+          (a, b) =>
+            b.units - a.units ||
+            b.orders - a.orders ||
+            b._sales - a._sales ||
+            b._profit - a._profit ||
+            a.assistantName.localeCompare(b.assistantName)
+        )[0];
+
+      const faidaLeaderKey =
+        topFaida && dayRule.faidaTarget > 0 && dayRule.faidaPrize > 0
+          ? topFaida.assistantKey
+          : null;
+      const unitLeaderKey =
+        topUnits && dayRule.unitTarget > 0 && dayRule.unitPrize > 0
+          ? topUnits.assistantKey
+          : null;
+
+      for (const dayRec of dayRecs) {
+        const faidaProg =
+          faidaLeaderKey === dayRec.assistantKey
+            ? computeTargetProgress(dayRec._profit, dayRule.faidaTarget, dayRule.faidaPrize)
+            : null;
+        const unitProg =
+          unitLeaderKey === dayRec.assistantKey
+            ? computeTargetProgress(dayRec.units, dayRule.unitTarget, dayRule.unitPrize)
+            : null;
+
+        const faidaWinCount = faidaProg ? faidaProg.milestonesHit : 0;
+        const unitWinCount = unitProg ? unitProg.milestonesHit : 0;
+        if (faidaWinCount <= 0 && unitWinCount <= 0) continue;
+
+        const faidaEarned = faidaProg ? faidaProg.earnedPrize : 0;
+        const unitEarned = unitProg ? unitProg.earnedPrize : 0;
+        const dayEarned = Number((faidaEarned + unitEarned).toFixed(2));
+
+        // Primary seller for this assistant on this day (highest sales -> highest orders)
+        const primarySeller = Array.from(dayRec.sellerContrib.values()).sort(
+          (a, b) => b.sales - a.sales || b.orders - a.orders || a.sellerName.localeCompare(b.sellerName)
+        )[0] || { sellerKey: 'seller', sellerName: 'Seller', sales: 0, orders: 0 };
+
+        // 1. Accumulate Assistant Totals
+        if (!assistantTotals.has(dayRec.assistantKey)) {
+          assistantTotals.set(dayRec.assistantKey, {
+            key: dayRec.assistantKey,
+            assistantName: dayRec.assistantName,
+            sellers: new Set<string>(),
+            shops: new Set<string>(),
+            faidaWins: 0,
+            faidaMoneyWon: 0,
+            unitWins: 0,
+            unitMoneyWon: 0,
+            winningDates: new Set<string>(),
+            ordersInWins: 0,
+          });
+        }
+        const asstAcc = assistantTotals.get(dayRec.assistantKey)!;
+        asstAcc.faidaWins += faidaWinCount;
+        asstAcc.faidaMoneyWon += faidaEarned;
+        asstAcc.unitWins += unitWinCount;
+        asstAcc.unitMoneyWon += unitEarned;
+        asstAcc.winningDates.add(dayRec.day);
+        asstAcc.ordersInWins += dayRec.orders;
+        dayRec.sellerContrib.forEach(s => asstAcc.sellers.add(s.sellerName));
+        dayRec.shops.forEach(sh => asstAcc.shops.add(sh));
+
+        // 2. Accumulate Seller Totals
+        if (!sellerTotals.has(primarySeller.sellerKey)) {
+          sellerTotals.set(primarySeller.sellerKey, {
+            sellerKey: primarySeller.sellerKey,
+            sellerName: primarySeller.sellerName,
+            shops: new Set<string>(),
+            faidaWins: 0,
+            faidaMoneyWon: 0,
+            unitWins: 0,
+            unitMoneyWon: 0,
+            assistants: new Map(),
+          });
+        }
+        const sellerAcc = sellerTotals.get(primarySeller.sellerKey)!;
+        sellerAcc.faidaWins += faidaWinCount;
+        sellerAcc.faidaMoneyWon += faidaEarned;
+        sellerAcc.unitWins += unitWinCount;
+        sellerAcc.unitMoneyWon += unitEarned;
+        dayRec.shops.forEach(sh => sellerAcc.shops.add(sh));
+
+        if (!sellerAcc.assistants.has(dayRec.assistantKey)) {
+          sellerAcc.assistants.set(dayRec.assistantKey, {
+            key: dayRec.assistantKey,
+            assistantName: dayRec.assistantName,
+            totalMoneyWon: 0,
+            faidaWins: 0,
+            unitWins: 0,
+          });
+        }
+        const sa = sellerAcc.assistants.get(dayRec.assistantKey)!;
+        sa.totalMoneyWon += dayEarned;
+        sa.faidaWins += faidaWinCount;
+        sa.unitWins += unitWinCount;
       }
-      const sa = sellerAcc.assistants.get(dayRec.assistantKey)!;
-      sa.totalMoneyWon += dayEarned;
-      sa.faidaWins += faidaWinCount;
-      sa.unitWins += unitWinCount;
     }
 
     const rankedAssistants: AssistantWinnerRow[] = Array.from(assistantTotals.values())
@@ -592,10 +637,11 @@ export const PrizeWinnersPage: React.FC = () => {
                 </span>
               </div>
               <span className="text-xs font-mono font-bold text-white shrink-0">
-                {formatCurrency(targets.faidaTarget, currencySymbol)} →{' '}
+                Each {formatCurrency(targets.faidaTarget, currencySymbol)} →{' '}
                 <span className="text-emerald-400">
-                  {formatCurrency(targets.faidaPrize, currencySymbol)}
-                </span>
+                  +{formatCurrency(targets.faidaPrize, currencySymbol)}
+                </span>{' '}
+                <span className="text-amber-300 text-[10px]">(#1)</span>
               </span>
             </div>
           )}
@@ -609,10 +655,11 @@ export const PrizeWinnersPage: React.FC = () => {
                 </span>
               </div>
               <span className="text-xs font-mono font-bold text-white shrink-0">
-                {targets.unitTarget.toLocaleString()} Units →{' '}
+                Each {targets.unitTarget.toLocaleString()} Units →{' '}
                 <span className="text-emerald-400">
-                  {formatCurrency(targets.unitPrize, currencySymbol)}
-                </span>
+                  +{formatCurrency(targets.unitPrize, currencySymbol)}
+                </span>{' '}
+                <span className="text-emerald-300 text-[10px]">(#1)</span>
               </span>
             </div>
           )}

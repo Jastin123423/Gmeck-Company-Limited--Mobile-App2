@@ -34,8 +34,7 @@ import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { getLocalYMD, getSaleEffectiveDateObj } from '../../utils/saleDate';
 import {
   computeTargetProgress,
-  evaluateAssistantPrizeWins,
-  getAssistantTargetsForDate,
+  getAssistantTargets,
 } from '../../utils/assistantChallenge';
 import { CloudflareApi } from '../../services/cloudflareApi';
 import {
@@ -53,6 +52,7 @@ import {
   isPlatformAdmin,
   isShopAdmin,
 } from '../../utils/permissions';
+import { CustomDateRangeCalendar } from '../common/CustomDateRangeCalendar';
 
 // ─────────────────────────────────────────────────────────────
 // Types
@@ -279,6 +279,7 @@ export const AdminReports: React.FC = () => {
   const [deviationDirection, setDeviationDirection] = useState<DeviationDirection>('ALL');
 
   // Full-page Assistant Rankings state
+  const [rankCalendarTrigger, setRankCalendarTrigger] = useState(0);
   const [showAssistantRankingPage, setShowAssistantRankingPage] = useState(false);
   const [rankPeriod, setRankPeriod] = useState<'today' | 'week' | 'month' | 'custom'>('month');
   const [rankStart, setRankStart] = useState('');
@@ -299,11 +300,7 @@ export const AdminReports: React.FC = () => {
   const platformAdmin = isPlatformAdmin(currentUser);
   const shopAdmin = isShopAdmin(currentUser);
   const settings = dbState.settings;
-  const todayYMD = getLocalYMD(new Date());
-  const todayTargets = useMemo(
-    () => getAssistantTargetsForDate(settings, todayYMD),
-    [settings, todayYMD]
-  );
+  const targets = useMemo(() => getAssistantTargets(settings), [settings]);
 
   const shops = useMemo(() => {
     const allShops = dbState.shops || [];
@@ -575,23 +572,11 @@ export const AdminReports: React.FC = () => {
     return { groups, totalAssistants, totalOrders, totalSales, totalProfit };
   }, [assistantSummary, assistantSearch]);
 
-  const isRankSingleDay = Boolean(
-    rankRange.from && rankRange.to && rankRange.from === rankRange.to
-  );
-  const targets = useMemo(
-    () =>
-      isRankSingleDay && rankRange.from
-        ? getAssistantTargetsForDate(settings, rankRange.from)
-        : { faidaTarget: 0, faidaPrize: 0, unitTarget: 0, unitPrize: 0 },
-    [isRankSingleDay, rankRange.from, settings]
-  );
-
   // ─────────────────────────────────────────────────────────────
   // Full-Page Assistant Leaderboard (BINGWA WA FAIDA & ALIYEUZA VITU VINGI)
   // ─────────────────────────────────────────────────────────────
   const assistantLeaderboard = useMemo(() => {
     const sales = ((rankSummary as any).filteredSales || []) as any[];
-    const evaluatedWins = evaluateAssistantPrizeWins(sales, settings, rankRange);
 
     const byAssistant = new Map<
       string,
@@ -646,7 +631,6 @@ export const AdminReports: React.FC = () => {
     const normalized = Array.from(byAssistant.values()).map(r => {
       const safeUnits = Number(r.itemsSold.toFixed(2));
       const safeProfit = Number(r.totalProfit.toFixed(2));
-      const winSummary = evaluatedWins.byAssistantMap.get(r.key);
       return {
         key: r.key,
         assistantName: r.assistantName,
@@ -657,13 +641,8 @@ export const AdminReports: React.FC = () => {
         totalSales: Number(r.totalSales.toFixed(2)),
         totalProfit: safeProfit,
         avgOrder: r.orders > 0 ? Number((r.totalSales / r.orders).toFixed(2)) : 0,
-        faidaProgress: computeTargetProgress(safeProfit, targets.faidaTarget),
-        unitProgress: computeTargetProgress(safeUnits, targets.unitTarget),
-        faidaWinsCount: winSummary?.faidaWinsCount || 0,
-        unitWinsCount: winSummary?.unitWinsCount || 0,
-        faidaPrizeTotal: winSummary?.faidaPrizeTotal || 0,
-        unitPrizeTotal: winSummary?.unitPrizeTotal || 0,
-        totalPrizeWon: winSummary?.totalPrizeWon || 0,
+        faidaProgress: computeTargetProgress(safeProfit, targets.faidaTarget, targets.faidaPrize),
+        unitProgress: computeTargetProgress(safeUnits, targets.unitTarget, targets.unitPrize),
       };
     });
 
@@ -692,20 +671,33 @@ export const AdminReports: React.FC = () => {
       )
       .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
+    const topMauzo = mauzoRanked[0] || null;
+    const topOrderKing = orderKingRanked[0] || null;
+
+    const faidaWinnerMilestones = topMauzo ? topMauzo.faidaProgress.milestonesHit : 0;
+    const faidaWinnerPayout = topMauzo ? topMauzo.faidaProgress.earnedPrize : 0;
+    const faidaWinnersCount = faidaWinnerMilestones > 0 ? 1 : 0;
+
+    const unitWinnerMilestones = topOrderKing ? topOrderKing.unitProgress.milestonesHit : 0;
+    const unitWinnerPayout = topOrderKing ? topOrderKing.unitProgress.earnedPrize : 0;
+    const unitWinnersCount = unitWinnerMilestones > 0 ? 1 : 0;
+
     return {
       mauzoRanked,
       orderKingRanked,
-      topMauzo: mauzoRanked[0] || null,
-      topOrderKing: orderKingRanked[0] || null,
+      topMauzo,
+      topOrderKing,
       totalAssistants: mauzoRanked.length,
       totalMauzoSales: Number(mauzoRanked.reduce((s, a) => s + a.totalSales, 0).toFixed(2)),
       totalUnitsCount: Number(orderKingRanked.reduce((s, a) => s + a.itemsSold, 0).toFixed(2)),
-      faidaWinnersCount: evaluatedWins.totalFaidaWins,
-      unitWinnersCount: evaluatedWins.totalUnitWins,
-      totalPayoutCommitted: evaluatedWins.totalPayout,
-      configuredPrizeDatesCount: evaluatedWins.configuredPrizeDates.length,
+      faidaWinnersCount,
+      faidaWinnerMilestones,
+      faidaWinnerPayout,
+      unitWinnersCount,
+      unitWinnerMilestones,
+      unitWinnerPayout,
     };
-  }, [rankSummary, settings, rankRange, targets.faidaTarget, targets.unitTarget]);
+  }, [rankSummary, targets.faidaTarget, targets.faidaPrize, targets.unitTarget, targets.unitPrize]);
 
   const selectedShopName =
     effectiveShopFilter === 'ALL'
@@ -1146,10 +1138,10 @@ export const AdminReports: React.FC = () => {
   // Full-Page Assistant Rankings View
   // ─────────────────────────────────────────────────────────────
   const openTargetEditorWithSaved = () => {
-    setFaidaTargetInput(todayTargets.faidaTarget > 0 ? String(todayTargets.faidaTarget) : '');
-    setFaidaPrizeInput(todayTargets.faidaPrize > 0 ? String(todayTargets.faidaPrize) : '');
-    setUnitTargetInput(todayTargets.unitTarget > 0 ? String(todayTargets.unitTarget) : '');
-    setUnitPrizeInput(todayTargets.unitPrize > 0 ? String(todayTargets.unitPrize) : '');
+    setFaidaTargetInput(targets.faidaTarget > 0 ? String(targets.faidaTarget) : '');
+    setFaidaPrizeInput(targets.faidaPrize > 0 ? String(targets.faidaPrize) : '');
+    setUnitTargetInput(targets.unitTarget > 0 ? String(targets.unitTarget) : '');
+    setUnitPrizeInput(targets.unitPrize > 0 ? String(targets.unitPrize) : '');
     setShowTargetEditor(true);
   };
 
@@ -1161,22 +1153,12 @@ export const AdminReports: React.FC = () => {
     const nextFaidaPrize = Math.max(0, Number(faidaPrizeInput) || 0);
     const nextUnitTarget = Math.max(0, Number(unitTargetInput) || 0);
     const nextUnitPrize = Math.max(0, Number(unitPrizeInput) || 0);
-    const saveDateYMD = getLocalYMD(new Date());
 
     const res = await updateSettings({
       assistantFaidaTarget: nextFaidaTarget,
       assistantFaidaPrize: nextFaidaPrize,
       assistantUnitTarget: nextUnitTarget,
       assistantUnitPrize: nextUnitPrize,
-      assistantPrizeHistoryPatch: {
-        [saveDateYMD]: {
-          faidaTarget: nextFaidaTarget,
-          faidaPrize: nextFaidaPrize,
-          unitTarget: nextUnitTarget,
-          unitPrize: nextUnitPrize,
-          updatedAt: new Date().toISOString(),
-        },
-      },
     });
     setIsSavingTargets(false);
 
@@ -1192,28 +1174,19 @@ export const AdminReports: React.FC = () => {
     setShowTargetEditor(false);
     addToast({
       type: 'success',
-      title: `Prize Targets Saved (${saveDateYMD})`,
-      description: `Targets & prizes are active for today (${saveDateYMD}) only. Past dates remain unchanged.`,
+      title: 'Prize Targets Saved',
+      description: 'Assistants and sellers can now track progress toward winning these prizes.',
     });
   };
 
   const handleClearRankTargets = async () => {
     if (isSavingTargets) return;
     setIsSavingTargets(true);
-    const clearDateYMD = getLocalYMD(new Date());
     const res = await updateSettings({
       assistantFaidaTarget: 0,
       assistantFaidaPrize: 0,
       assistantUnitTarget: 0,
       assistantUnitPrize: 0,
-      assistantPrizeHistoryPatch: {
-        [clearDateYMD]: {
-          faidaTarget: 0,
-          faidaPrize: 0,
-          unitTarget: 0,
-          unitPrize: 0,
-        },
-      },
     });
     setIsSavingTargets(false);
 
@@ -1233,8 +1206,8 @@ export const AdminReports: React.FC = () => {
     setShowTargetEditor(false);
     addToast({
       type: 'info',
-      title: `Today's Prize Targets Cleared`,
-      description: `Targets removed for ${clearDateYMD}. Previous prize days remain preserved.`,
+      title: 'Prize Targets Cleared',
+      description: 'Target challenges have been removed.',
     });
   };
 
@@ -1259,9 +1232,12 @@ export const AdminReports: React.FC = () => {
         ? assistantLeaderboard.topMauzo?.totalProfit || 0
         : assistantLeaderboard.topOrderKing?.itemsSold || 0;
 
-    const hasTodayTarget = todayTargets.faidaTarget > 0 || todayTargets.unitTarget > 0;
     const hasAnyTarget = targets.faidaTarget > 0 || targets.unitTarget > 0;
-    const totalPayoutCommitted = assistantLeaderboard.totalPayoutCommitted;
+    const totalPayoutCommitted = Number(
+      (
+        assistantLeaderboard.faidaWinnerPayout + assistantLeaderboard.unitWinnerPayout
+      ).toFixed(2)
+    );
 
     return (
       <div
@@ -1322,7 +1298,7 @@ export const AdminReports: React.FC = () => {
                   }`}
                 >
                   <Gift className="w-3.5 h-3.5" />
-                  <span>{hasTodayTarget ? "Edit Today's Targets" : 'Set Targets & Prizes'}</span>
+                  <span>{hasAnyTarget ? 'Edit Targets' : 'Set Targets & Prizes'}</span>
                 </button>
               )}
               <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold font-mono shrink-0">
@@ -1332,7 +1308,7 @@ export const AdminReports: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {/* Shop Selector (for multi-shop admins) */}
+            {/* Shop Selector */}
             {!(shopAdmin && !platformAdmin && shops.length <= 1) && (
               <select
                 value={effectiveShopFilter}
@@ -1364,7 +1340,12 @@ export const AdminReports: React.FC = () => {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setRankPeriod(p.id)}
+                    onClick={() => {
+                      setRankPeriod(p.id);
+                      if (p.id === 'custom') {
+                        setRankCalendarTrigger(c => c + 1);
+                      }
+                    }}
                     className={`py-2 rounded-lg transition ${
                       rankPeriod === p.id
                         ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
@@ -1379,28 +1360,14 @@ export const AdminReports: React.FC = () => {
           </div>
 
           {rankPeriod === 'custom' && (
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
-                <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <input
-                  type="date"
-                  value={rankStart}
-                  onChange={e => setRankStart(e.target.value)}
-                  className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
-                  aria-label="Custom start date"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2">
-                <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <input
-                  type="date"
-                  value={rankEnd}
-                  onChange={e => setRankEnd(e.target.value)}
-                  className="bg-transparent text-[11px] text-white w-full focus:outline-none font-mono"
-                  aria-label="Custom end date"
-                />
-              </div>
-            </div>
+            <CustomDateRangeCalendar
+              startDate={rankStart}
+              endDate={rankEnd}
+              onChangeStartDate={setRankStart}
+              onChangeEndDate={setRankEnd}
+              openTrigger={rankCalendarTrigger}
+              accent="amber"
+            />
           )}
         </div>
 
@@ -1416,16 +1383,11 @@ export const AdminReports: React.FC = () => {
                   <Gift className="w-4 h-4 text-amber-400" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm font-bold text-white">
-                      Configure Prize Targets &amp; Rewards
-                    </h3>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-mono font-bold">
-                      Today · {todayYMD}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Applies strictly to today ({todayYMD}). Days without a set prize will never award a prize.
+                  <h3 className="text-sm font-bold text-white">
+                    Configure Prize Targets &amp; Rewards
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Only #1 in each category wins, and every target milestone reached multiplies the prize.
                   </p>
                 </div>
               </div>
@@ -1479,7 +1441,7 @@ export const AdminReports: React.FC = () => {
                 </div>
                 <div className="text-[11px] text-amber-200/80 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
                   {(Number(faidaTargetInput) || 0) > 0
-                    ? `Rule: Hit ${formatCurrency(Number(faidaTargetInput) || 0, settings.currencySymbol)} Faida → Wins ${formatCurrency(Number(faidaPrizeInput) || 0, settings.currencySymbol)}`
+                    ? `Rule: Each ${formatCurrency(Number(faidaTargetInput) || 0, settings.currencySymbol)} Faida → #1 wins +${formatCurrency(Number(faidaPrizeInput) || 0, settings.currencySymbol)}`
                     : 'Set a Faida target (e.g. 200,000) and prize (e.g. 10,000)'}
                 </div>
               </div>
@@ -1503,7 +1465,7 @@ export const AdminReports: React.FC = () => {
                       step="any"
                       value={unitTargetInput}
                       onChange={e => setUnitTargetInput(e.target.value)}
-                      placeholder="e.g. 50"
+                      placeholder="e.g. 20"
                       className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
@@ -1517,28 +1479,28 @@ export const AdminReports: React.FC = () => {
                       step="any"
                       value={unitPrizeInput}
                       onChange={e => setUnitPrizeInput(e.target.value)}
-                      placeholder="e.g. 10000"
+                      placeholder="e.g. 5000"
                       className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
                 </div>
                 <div className="text-[11px] text-emerald-200/80 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
                   {(Number(unitTargetInput) || 0) > 0
-                    ? `Rule: Hit ${(Number(unitTargetInput) || 0).toLocaleString()} Units → Wins ${formatCurrency(Number(unitPrizeInput) || 0, settings.currencySymbol)}`
-                    : 'Set a Units target (e.g. 50) and prize (e.g. 10,000)'}
+                    ? `Rule: Each ${(Number(unitTargetInput) || 0).toLocaleString()} Units → #1 wins +${formatCurrency(Number(unitPrizeInput) || 0, settings.currencySymbol)}`
+                    : 'Set a Units target (e.g. 20) and prize (e.g. 5,000)'}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-              {hasTodayTarget && (
+              {hasAnyTarget && (
                 <button
                   type="button"
                   disabled={isSavingTargets}
                   onClick={handleClearRankTargets}
                   className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition disabled:opacity-50"
                 >
-                  Clear Today&apos;s Targets
+                  Clear Targets
                 </button>
               )}
               <button
@@ -1574,7 +1536,7 @@ export const AdminReports: React.FC = () => {
                       Active Prize Challenges
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
-                      Visible to sellers · Every assistant who hits the target wins
+                      Visible to sellers · #1 leader per category wins · Repeats each milestone
                     </div>
                   </div>
                 </div>
@@ -1607,24 +1569,25 @@ export const AdminReports: React.FC = () => {
                         BINGWA WA FAIDA
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
-                        {assistantLeaderboard.faidaWinnersCount}{' '}
-                        {assistantLeaderboard.faidaWinnersCount === 1 ? 'Winner' : 'Winners'}
+                        {assistantLeaderboard.faidaWinnersCount === 1
+                          ? `#1 Won (${assistantLeaderboard.faidaWinnerMilestones}×)`
+                          : '0 Winners'}
                       </span>
                     </div>
                     <div className="text-xs sm:text-sm font-extrabold text-white">
-                      Hit {formatCurrency(targets.faidaTarget, settings.currencySymbol)} Faida
+                      Each {formatCurrency(targets.faidaTarget, settings.currencySymbol)} Faida
                       {targets.faidaPrize > 0 && (
                         <span className="text-emerald-400">
                           {' '}
-                          → Prize {formatCurrency(targets.faidaPrize, settings.currencySymbol)}
+                          → +{formatCurrency(targets.faidaPrize, settings.currencySymbol)}
                         </span>
                       )}
                     </div>
                     {assistantLeaderboard.faidaWinnersCount > 0 && targets.faidaPrize > 0 && (
                       <div className="text-[10px] font-mono text-emerald-300/90 mt-0.5">
-                        Payout:{' '}
+                        #1 Payout:{' '}
                         {formatCurrency(
-                          assistantLeaderboard.faidaWinnersCount * targets.faidaPrize,
+                          assistantLeaderboard.faidaWinnerPayout,
                           settings.currencySymbol
                         )}
                       </div>
@@ -1647,74 +1610,33 @@ export const AdminReports: React.FC = () => {
                         ALIYEUZA VITU VINGI
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
-                        {assistantLeaderboard.unitWinnersCount}{' '}
-                        {assistantLeaderboard.unitWinnersCount === 1 ? 'Winner' : 'Winners'}
+                        {assistantLeaderboard.unitWinnersCount === 1
+                          ? `#1 Won (${assistantLeaderboard.unitWinnerMilestones}×)`
+                          : '0 Winners'}
                       </span>
                     </div>
                     <div className="text-xs sm:text-sm font-extrabold text-white">
-                      Hit {targets.unitTarget.toLocaleString()}{' '}
+                      Each {targets.unitTarget.toLocaleString()}{' '}
                       {targets.unitTarget === 1 ? 'Unit' : 'Units'}
                       {targets.unitPrize > 0 && (
                         <span className="text-emerald-400">
                           {' '}
-                          → Prize {formatCurrency(targets.unitPrize, settings.currencySymbol)}
+                          → +{formatCurrency(targets.unitPrize, settings.currencySymbol)}
                         </span>
                       )}
                     </div>
                     {assistantLeaderboard.unitWinnersCount > 0 && targets.unitPrize > 0 && (
                       <div className="text-[10px] font-mono text-emerald-300/90 mt-0.5">
-                        Payout:{' '}
+                        #1 Payout:{' '}
                         {formatCurrency(
-                          assistantLeaderboard.unitWinnersCount * targets.unitPrize,
+                          assistantLeaderboard.unitWinnerPayout,
                           settings.currencySymbol
                         )}
                       </div>
                     )}
                   </div>
                 )}
-                {!isRankSingleDay && assistantLeaderboard.configuredPrizeDatesCount > 0 ? (
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-300">
-                      Calculated strictly across{' '}
-                      <span className="text-amber-300 font-bold">
-                        {assistantLeaderboard.configuredPrizeDatesCount}{' '}
-                        {assistantLeaderboard.configuredPrizeDatesCount === 1 ? 'prize day' : 'prize days'}
-                      </span>{' '}
-                      in this period ({assistantLeaderboard.faidaWinnersCount} Faida wins ·{' '}
-                      {assistantLeaderboard.unitWinnersCount} Units wins)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('prize_winners')}
-                      className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline"
-                    >
-                      View Daily Winners →
-                    </button>
-                  </div>
-                ) : null}
               </div>
-            </div>
-          ) : !isRankSingleDay && assistantLeaderboard.configuredPrizeDatesCount > 0 ? (
-            <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/20 border border-amber-500/30 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-lg">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                  <Gift className="w-4 h-4 text-amber-400" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-extrabold text-white tracking-tight truncate">
-                    {assistantLeaderboard.configuredPrizeDatesCount}{' '}
-                    {assistantLeaderboard.configuredPrizeDatesCount === 1 ? 'Prize Day' : 'Prize Days'} in This Period
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    {assistantLeaderboard.faidaWinnersCount} Faida wins · {assistantLeaderboard.unitWinnersCount} Units wins (days without prizes excluded)
-                  </div>
-                </div>
-              </div>
-              {totalPayoutCommitted > 0 && (
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold shrink-0">
-                  Total Prizes Won: {formatCurrency(totalPayoutCommitted, settings.currencySymbol)}
-                </span>
-              )}
             </div>
           ) : (
             hasAdminAccess(currentUser) && (
@@ -1725,12 +1647,10 @@ export const AdminReports: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white">
-                      {isRankSingleDay && rankRange.from && rankRange.from !== todayYMD
-                        ? `No Prize Was Set on ${rankRange.from}`
-                        : `No Prize Targets Set for Today (${todayYMD})`}
+                      Reward Assistants Who Hit Targets
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      Set today&apos;s Faida &amp; Unit targets so sellers see live winning progress for today.
+                      Set Faida &amp; Unit targets (e.g. 200,000 Faida → 10,000 prize) so sellers see live winning progress.
                     </div>
                   </div>
                 </div>
@@ -1739,7 +1659,7 @@ export const AdminReports: React.FC = () => {
                   onClick={openTargetEditorWithSaved}
                   className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow transition shrink-0"
                 >
-                  {hasTodayTarget ? "Edit Today's Targets" : 'Set Targets & Prizes'}
+                  Set Targets &amp; Prizes
                 </button>
               </div>
             )
@@ -1786,15 +1706,20 @@ export const AdminReports: React.FC = () => {
                     ? ` · ${assistantLeaderboard.topMauzo.faidaProgress.pct}% target`
                     : ''}
                 </div>
-                {assistantLeaderboard.topMauzo.faidaWinsCount > 0 && (
+                {assistantLeaderboard.topMauzo.faidaProgress.won && (
                   <div className="inline-flex items-center gap-1 mt-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold uppercase">
                     <Gift className="w-2.5 h-2.5" />
                     <span>
-                      {assistantLeaderboard.topMauzo.faidaWinsCount > 1
-                        ? `Won ${assistantLeaderboard.topMauzo.faidaWinsCount}× · ${formatCurrency(assistantLeaderboard.topMauzo.faidaPrizeTotal, settings.currencySymbol)}`
-                        : assistantLeaderboard.topMauzo.faidaPrizeTotal > 0
-                          ? `Won ${formatCurrency(assistantLeaderboard.topMauzo.faidaPrizeTotal, settings.currencySymbol)}`
-                          : 'Target Hit'}
+                      {assistantLeaderboard.topMauzo.faidaProgress.earnedPrize > 0
+                        ? `Won ${formatCurrency(
+                            assistantLeaderboard.topMauzo.faidaProgress.earnedPrize,
+                            settings.currencySymbol
+                          )}${
+                            assistantLeaderboard.topMauzo.faidaProgress.milestonesHit > 1
+                              ? ` (${assistantLeaderboard.topMauzo.faidaProgress.milestonesHit}×)`
+                              : ''
+                          }`
+                        : `${assistantLeaderboard.topMauzo.faidaProgress.milestonesHit}× Target Hit`}
                     </span>
                   </div>
                 )}
@@ -1838,15 +1763,20 @@ export const AdminReports: React.FC = () => {
                     ? ` · ${assistantLeaderboard.topOrderKing.unitProgress.pct}% target`
                     : ''}
                 </div>
-                {assistantLeaderboard.topOrderKing.unitWinsCount > 0 && (
+                {assistantLeaderboard.topOrderKing.unitProgress.won && (
                   <div className="inline-flex items-center gap-1 mt-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold uppercase">
                     <Gift className="w-2.5 h-2.5" />
                     <span>
-                      {assistantLeaderboard.topOrderKing.unitWinsCount > 1
-                        ? `Won ${assistantLeaderboard.topOrderKing.unitWinsCount}× · ${formatCurrency(assistantLeaderboard.topOrderKing.unitPrizeTotal, settings.currencySymbol)}`
-                        : assistantLeaderboard.topOrderKing.unitPrizeTotal > 0
-                          ? `Won ${formatCurrency(assistantLeaderboard.topOrderKing.unitPrizeTotal, settings.currencySymbol)}`
-                          : 'Target Hit'}
+                      {assistantLeaderboard.topOrderKing.unitProgress.earnedPrize > 0
+                        ? `Won ${formatCurrency(
+                            assistantLeaderboard.topOrderKing.unitProgress.earnedPrize,
+                            settings.currencySymbol
+                          )}${
+                            assistantLeaderboard.topOrderKing.unitProgress.milestonesHit > 1
+                              ? ` (${assistantLeaderboard.topOrderKing.unitProgress.milestonesHit}×)`
+                              : ''
+                          }`
+                        : `${assistantLeaderboard.topOrderKing.unitProgress.milestonesHit}× Target Hit`}
                     </span>
                   </div>
                 )}
@@ -1942,13 +1872,11 @@ export const AdminReports: React.FC = () => {
 
               const activeProgress =
                 rankMode === 'mauzo' ? item.faidaProgress : item.unitProgress;
-              const activeWinsCount =
-                rankMode === 'mauzo' ? item.faidaWinsCount : item.unitWinsCount;
-              const activeWonPrize =
-                rankMode === 'mauzo' ? item.faidaPrizeTotal : item.unitPrizeTotal;
               const activePrize =
                 rankMode === 'mauzo' ? targets.faidaPrize : targets.unitPrize;
-              const hasWonInPeriod = activeWinsCount > 0;
+              // Only #1 in each category wins the prize
+              const wonAsLeader = isFirst && activeProgress.won;
+              const earnedPrize = wonAsLeader ? activeProgress.earnedPrize : 0;
 
               const barWidth = activeProgress.hasTarget
                 ? activeProgress.barWidth
@@ -1963,28 +1891,38 @@ export const AdminReports: React.FC = () => {
 
               const progressSummaryText = (() => {
                 if (!activeProgress.hasTarget) {
-                  if (hasWonInPeriod) {
-                    return activeWonPrize > 0
-                      ? `Won ${activeWinsCount}× in this period · ${formatCurrency(activeWonPrize, settings.currencySymbol)}`
-                      : `Won ${activeWinsCount}× in this period`;
-                  }
                   return isFirst ? '100% Leader' : `${pctOfLeader}% of #1`;
                 }
-                if (activeProgress.won) {
-                  return activePrize > 0
-                    ? `Target achieved! Won ${formatCurrency(activePrize, settings.currencySymbol)}`
-                    : 'Target achieved! 100%';
+                if (wonAsLeader) {
+                  const nextMilestone = activeProgress.milestonesHit + 1;
+                  if (rankMode === 'mauzo') {
+                    return `${activeProgress.milestonesHit}× won (${
+                      earnedPrize > 0
+                        ? formatCurrency(earnedPrize, settings.currencySymbol)
+                        : '100%'
+                    }) · ${formatCurrency(activeProgress.remainingToNext, settings.currencySymbol)} left for ${nextMilestone}×`;
+                  }
+                  return `${activeProgress.milestonesHit}× won (${
+                    earnedPrize > 0
+                      ? formatCurrency(earnedPrize, settings.currencySymbol)
+                      : '100%'
+                  }) · ${activeProgress.remainingToNext.toLocaleString()} left for ${nextMilestone}×`;
+                }
+                if (activeProgress.won && !isFirst) {
+                  return rankMode === 'mauzo'
+                    ? `${activeProgress.milestonesHit}× target pace (${formatCurrency(item.totalProfit, settings.currencySymbol)}) · Reach #1 to win`
+                    : `${activeProgress.milestonesHit}× target pace (${item.itemsSold.toLocaleString()} units) · Reach #1 to win`;
                 }
                 if (rankMode === 'mauzo') {
                   return `${formatCurrency(item.totalProfit, settings.currencySymbol)} / ${formatCurrency(targets.faidaTarget, settings.currencySymbol)} · ${formatCurrency(activeProgress.remaining, settings.currencySymbol)} left${
                     activePrize > 0
-                      ? ` to win ${formatCurrency(activePrize, settings.currencySymbol)}`
+                      ? ` (${isFirst ? 'to win' : 'need #1 to win'} ${formatCurrency(activePrize, settings.currencySymbol)})`
                       : ''
                   }`;
                 }
                 return `${item.itemsSold.toLocaleString()} / ${targets.unitTarget.toLocaleString()} units · ${activeProgress.remaining.toLocaleString()} left${
                   activePrize > 0
-                    ? ` to win ${formatCurrency(activePrize, settings.currencySymbol)}`
+                    ? ` (${isFirst ? 'to win' : 'need #1 to win'} ${formatCurrency(activePrize, settings.currencySymbol)})`
                     : ''
                 }`;
               })();
@@ -1994,7 +1932,7 @@ export const AdminReports: React.FC = () => {
                   <div
                     key={item.key}
                     className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${
-                      hasWonInPeriod
+                      wonAsLeader
                         ? 'from-emerald-500/20 via-amber-950/20 to-slate-900 border-emerald-400/60'
                         : 'from-amber-500/20 via-amber-950/20 to-slate-900 border-amber-400/60'
                     } border p-4 shadow-xl shadow-amber-950/30 space-y-3`}
@@ -2019,15 +1957,17 @@ export const AdminReports: React.FC = () => {
                                   : 'ALIYEUZA VITU VINGI Leader'}
                               </span>
                             </div>
-                            {hasWonInPeriod && (
+                            {wonAsLeader && (
                               <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
                                 <CheckCircle2 className="w-3 h-3 text-emerald-300" />
                                 <span>
-                                  {activeWinsCount > 1
-                                    ? `Won ${activeWinsCount}× · ${formatCurrency(activeWonPrize, settings.currencySymbol)}`
-                                    : activeWonPrize > 0
-                                      ? `Prize Won · ${formatCurrency(activeWonPrize, settings.currencySymbol)}`
-                                      : 'Target Won'}
+                                  {earnedPrize > 0
+                                    ? `Prize Won · ${formatCurrency(earnedPrize, settings.currencySymbol)}${
+                                        activeProgress.milestonesHit > 1
+                                          ? ` (${activeProgress.milestonesHit}×)`
+                                          : ''
+                                      }`
+                                    : `${activeProgress.milestonesHit}× Target Won`}
                                 </span>
                               </div>
                             )}
@@ -2102,7 +2042,7 @@ export const AdminReports: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span
                           className={
-                            activeProgress.won
+                            wonAsLeader
                               ? 'text-emerald-300 font-semibold'
                               : 'text-amber-100/80'
                           }
@@ -2111,7 +2051,7 @@ export const AdminReports: React.FC = () => {
                         </span>
                         <span
                           className={`font-mono font-extrabold shrink-0 ${
-                            activeProgress.won ? 'text-emerald-300' : 'text-amber-300'
+                            wonAsLeader ? 'text-emerald-300' : 'text-amber-300'
                           }`}
                         >
                           {barPctLabel}%
@@ -2120,7 +2060,7 @@ export const AdminReports: React.FC = () => {
                       <div className="h-2 rounded-full bg-slate-950/80 overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all duration-300 ${
-                            activeProgress.won
+                            wonAsLeader
                               ? 'bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-400'
                               : 'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500'
                           }`}
@@ -2138,13 +2078,11 @@ export const AdminReports: React.FC = () => {
                   ? 'bg-gradient-to-br from-amber-600 to-orange-800 text-amber-50 ring-1 ring-amber-500/50'
                   : 'bg-slate-800 text-slate-300 border border-slate-700';
 
-              const cardBorder = hasWonInPeriod
-                ? 'border-emerald-500/50 bg-gradient-to-br from-emerald-950/20 via-slate-900 to-slate-900'
-                : isSecond
-                  ? 'border-slate-500/40 bg-slate-900'
-                  : isThird
-                    ? 'border-amber-700/40 bg-slate-900'
-                    : 'border-slate-800 bg-slate-900';
+              const cardBorder = isSecond
+                ? 'border-slate-500/40 bg-slate-900'
+                : isThird
+                  ? 'border-amber-700/40 bg-slate-900'
+                  : 'border-slate-800 bg-slate-900';
 
               return (
                 <div
@@ -2163,18 +2101,6 @@ export const AdminReports: React.FC = () => {
                           <div className="text-sm font-bold text-white truncate">
                             {item.rank}. {item.assistantName}
                           </div>
-                          {hasWonInPeriod && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-extrabold uppercase">
-                              <Gift className="w-2.5 h-2.5" />
-                              <span>
-                                {activeWinsCount > 1
-                                  ? `Won ${activeWinsCount}× · ${formatCurrency(activeWonPrize, settings.currencySymbol)}`
-                                  : activeWonPrize > 0
-                                    ? `Won ${formatCurrency(activeWonPrize, settings.currencySymbol)}`
-                                    : 'Target Won'}
-                              </span>
-                            </span>
-                          )}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate">
                           Seller: {item.sellersLabel}
@@ -2213,21 +2139,13 @@ export const AdminReports: React.FC = () => {
                         {formatCurrency(item.avgOrder, settings.currencySymbol)}
                       </span>
                     )}
-                    <span
-                      className={`font-mono text-[10px] font-bold shrink-0 ml-2 ${
-                        activeProgress.won ? 'text-emerald-300' : 'text-slate-300'
-                      }`}
-                    >
-                      {activeProgress.hasTarget ? `${barPctLabel}% to win` : `${pctOfLeader}% of #1`}
+                    <span className="font-mono text-[10px] font-bold shrink-0 ml-2 text-slate-300">
+                      {activeProgress.hasTarget ? `${barPctLabel}% target` : `${pctOfLeader}% of #1`}
                     </span>
                   </div>
 
                   {activeProgress.hasTarget && (
-                    <div
-                      className={`text-[10px] ${
-                        activeProgress.won ? 'text-emerald-300 font-semibold' : 'text-slate-400'
-                      }`}
-                    >
+                    <div className="text-[10px] text-slate-400">
                       {progressSummaryText}
                     </div>
                   )}
@@ -2235,11 +2153,9 @@ export const AdminReports: React.FC = () => {
                   <div className="h-1.5 rounded-full bg-slate-950 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
-                        activeProgress.won
-                          ? 'bg-gradient-to-r from-emerald-400 to-amber-400'
-                          : rankMode === 'mauzo'
-                            ? 'bg-gradient-to-r from-blue-500 to-cyan-400'
-                            : 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                        rankMode === 'mauzo'
+                          ? 'bg-gradient-to-r from-blue-500 to-cyan-400'
+                          : 'bg-gradient-to-r from-emerald-500 to-teal-400'
                       }`}
                       style={{ width: `${barWidth}%` }}
                     />

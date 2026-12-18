@@ -408,6 +408,16 @@ export interface Expense {
 }
 
 export interface AssistantPrizeDayConfig {
+  effectiveDate?: string;
+  faidaTarget: number;
+  faidaPrize: number;
+  unitTarget: number;
+  unitPrize: number;
+  updatedAt?: string;
+}
+
+export interface AssistantPrizeHistoryEntry {
+  effectiveDate: string;
   faidaTarget: number;
   faidaPrize: number;
   unitTarget: number;
@@ -438,7 +448,8 @@ export interface BusinessSettings {
   assistantFaidaPrize?: number;
   assistantUnitTarget?: number;
   assistantUnitPrize?: number;
-  assistantPrizeHistory?: Record<string, AssistantPrizeDayConfig>;
+  assistantPrizeHistory?: AssistantPrizeHistoryEntry[] | Record<string, AssistantPrizeDayConfig>;
+  assistantPrizeUpdatedAt?: string;
 }
 
 export interface CustomerRecordItem {
@@ -602,11 +613,24 @@ export interface DebtPayment {
   createdAt: string;
 }
 
+export interface DebtLoanItem {
+  id: string;
+  productId: string;
+  productName: string;
+  variation?: string;
+  sku?: string;
+  unit?: string;
+  quantity: number;
+  purchasePrice: number;
+  unitPrice: number;
+  total: number;
+}
+
 export interface DebtRecord {
   id: string;
   type: DebtType; // 'WE_DEMAND' (Tunadai - People who owe us) | 'THEY_DEMAND' (Wanatudai - People we owe)
   debtorName: string; // Required (Customer/Person or Supplier/Entity)
-  productDescription?: string; // Manually typed plain text ONLY (e.g., "Daftari", "Simenti") - NO link to Products
+  productDescription?: string; // Plain text summary (or auto-generated summary for stock loans)
   amount: number; // Required, Original Total Debt in TSh
   paidAmount?: number; // Total amount paid so far
   remainingAmount?: number; // amount - (paidAmount || 0)
@@ -621,7 +645,15 @@ export interface DebtRecord {
   paymentNotes?: string;
   createdByUserId: string;
   createdByName: string;
-  shopId?: string; // Optional context tag
+  shopId?: string; // Optional context tag (required for stock loans)
+  shopName?: string;
+  assistantName?: string;
+  isStockLoan?: boolean;
+  stockDeducted?: boolean;
+  items?: DebtLoanItem[];
+  convertedSaleId?: string;
+  convertedReceiptNumber?: string;
+  convertedSaleDate?: string;
   createdAt: string;
   updatedAt: string;
 }

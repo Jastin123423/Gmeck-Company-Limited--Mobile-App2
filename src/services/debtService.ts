@@ -1,15 +1,34 @@
 import { db } from '../db/storage';
 import {
+  DebtLoanItem,
   DebtRecord,
   DebtSummary,
   DebtType,
   DebtStatus,
   DebtPayment,
+  InventoryMovement,
+  PaymentMethod,
   Purchase,
+  Sale,
+  SaleItem,
   User,
 } from '../types';
 import { generateUUID } from '../utils/crypto';
-import { getShopAdminShopIds, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
+import { generateReceiptNumber } from '../utils/formatters';
+import {
+  canUserSell,
+  getShopAdminShopIds,
+  hasAdminAccess,
+  isPlatformAdmin,
+  isShopAdmin,
+} from '../utils/permissions';
+import { StoreService } from './storeService';
+
+export interface StockLoanItemInput {
+  productId: string;
+  quantity: number;
+  unitPrice: number;
+}
 
 export interface SupplierPayableItem {
   id: string;
@@ -51,6 +70,12 @@ export class DebtService {
       if (debt.createdByUserId === user.id) return true;
       const creator = db.getUsers().find(u => u.id === debt.createdByUserId);
       return !!(creator && (creator.assignedShopIds || []).some(id => managedIds.includes(id)));
+    }
+
+    if (user.permissions?.canManageDebts) {
+      if (!debt.shopId) return true;
+      const assignedIds = user.assignedShopIds || [];
+      return assignedIds.includes(debt.shopId) || debt.createdByUserId === user.id;
     }
 
     return debt.createdByUserId === user.id;
@@ -126,12 +151,48 @@ export class DebtService {
   /**
    * Helper to get local today date string (YYYY-MM-DD)
    */
-  private static getTodayStr(): string {
+  public static getTodayStr(): string {
     const d = new Date();
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+  }
+
+  private static normalizeSalePaymentMethod(raw?: string): PaymentMethod {
+    const upper = String(raw || 'CASH').trim().toUpperCase();
+    if (upper === 'MOBILE_MONEY' || upper === 'CARD' || upper === 'BANK' || upper === 'OTHER') {
+      return upper;
+    }
+    return 'CASH';
+  }
+
+  private static buildLoanDescription(items: DebtLoanItem[]): string {
+    if (!items || items.length === 0) return 'Stock Loan';
+    const preview = items
+      .slice(0, 4)
+      .map(i => `${i.quantity} ${i.unit || 'pcs'} × ${i.productName}`)
+      .join(', ');
+    return items.length > 4 ? `${preview} +${items.length - 4} more` : preview;
+  }
+
+  private static buildTimestampForLocalDate(ymd: string, fallbackIso: string): string {
+    const todayStr = this.getTodayStr();
+    if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd) || ymd === todayStr) {
+      return fallbackIso;
+    }
+    const [y, m, d] = ymd.split('-').map(Number);
+    const now = new Date();
+    const dt = new Date(
+      y,
+      m - 1,
+      d,
+      now.getHours(),
+      now.getMinutes(),
+      now.getSeconds(),
+      now.getMilliseconds()
+    );
+    return Number.isNaN(dt.getTime()) ? fallbackIso : dt.toISOString();
   }
 
   /**
@@ -275,7 +336,7 @@ export class DebtService {
   }
 
   /**
-   * Create a new independent debt record
+   * Create a new debt record (supports both Manual/Purchase debts and Lend From Stock loans)
    */
   public static createDebt(
     input: {
@@ -290,19 +351,235 @@ export class DebtService {
       contact?: string;
       notes?: string;
       shopId?: string;
+      shopName?: string;
+      isStockLoan?: boolean;
+      items?: StockLoanItemInput[];
+      assistantName?: string;
     },
     user: User
-  ): DebtRecord {
+  ): { success: boolean; debt?: DebtRecord; error?: string } {
     const id = input.id?.trim() || `debt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const now = new Date().toISOString();
+    const debtorName = (input.debtorName || '').trim();
+    if (!debtorName) {
+      return { success: false, error: 'Tafadhali weka jina la mhusika / Name is required.' };
+    }
+
+    const isStockLoan = Boolean(input.isStockLoan && input.type === 'WE_DEMAND');
+
+    if (isStockLoan) {
+      if (!canUserSell(user)) {
+        return {
+          success: false,
+          error: 'Selling/lending from stock has been disabled for your account.',
+        };
+      }
+
+      if (!input.shopId) {
+        return { success: false, error: 'Tafadhali chagua duka unakokopeshea bidhaa.' };
+      }
+
+      const shop = db.getShops().find(s => s.id === input.shopId);
+      if (!shop || shop.status !== 'ACTIVE') {
+        return { success: false, error: 'Duka lililochaguliwa halipo au halifanyi kazi.' };
+      }
+
+      if (!Array.isArray(input.items) || input.items.length === 0) {
+        return { success: false, error: 'Ongeza angalau bidhaa moja kutoka stock.' };
+      }
+
+      const products = db.getProducts();
+      const requestedQtyByProduct = new Map<string, number>();
+      for (const itemIn of input.items) {
+        const qty = Number(itemIn.quantity);
+        const price = Number(itemIn.unitPrice);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          return { success: false, error: 'Kiasi cha bidhaa lazima kiwe zaidi ya 0.' };
+        }
+        if (!Number.isFinite(price) || price <= 0) {
+          return { success: false, error: 'Bei ya bidhaa lazima iwe zaidi ya 0.' };
+        }
+        requestedQtyByProduct.set(
+          itemIn.productId,
+          Number(((requestedQtyByProduct.get(itemIn.productId) || 0) + qty).toFixed(4))
+        );
+      }
+
+      const loanItems: DebtLoanItem[] = [];
+      for (const itemIn of input.items) {
+        const prod = products.find(p => p.id === itemIn.productId && p.shopId === shop.id);
+        if (!prod) {
+          return {
+            success: false,
+            error: `Bidhaa haikupatikana kwenye duka ${shop.name}.`,
+          };
+        }
+        if (prod.status !== 'ACTIVE') {
+          return {
+            success: false,
+            error: `Bidhaa "${prod.name}" imezimwa na haiwezi kukopeshwa.`,
+          };
+        }
+        const totalNeeded = requestedQtyByProduct.get(prod.id) || 0;
+        const available = Number(prod.currentStock || 0);
+        if (totalNeeded > available + 0.0001) {
+          return {
+            success: false,
+            error: `Stock haitoshi kwa "${prod.name}" (${shop.name}). Iliyopo: ${available} ${prod.unit || 'pcs'}, Inayohitajika: ${totalNeeded}.`,
+          };
+        }
+
+        const qty = Number(Number(itemIn.quantity).toFixed(4));
+        const unitPrice = Number(Number(itemIn.unitPrice).toFixed(2));
+        loanItems.push({
+          id: generateUUID(),
+          productId: prod.id,
+          productName: prod.name,
+          variation: prod.variation,
+          sku: prod.sku,
+          unit: prod.unit || 'pcs',
+          quantity: qty,
+          purchasePrice: Number(prod.purchasePrice || 0),
+          unitPrice,
+          total: Number((qty * unitPrice).toFixed(2)),
+        });
+      }
+
+      const totalAmt = Number(
+        loanItems.reduce((sum, item) => sum + item.total, 0).toFixed(2)
+      );
+      const description =
+        (input.productDescription || '').trim() || this.buildLoanDescription(loanItems);
+
+      // Deduct stock immediately from shop products & record movements
+      const movementsToAdd: InventoryMovement[] = [];
+      const updatedProducts = products.map(prod => {
+        const deductQty = requestedQtyByProduct.get(prod.id);
+        if (!deductQty || prod.shopId !== shop.id) return prod;
+
+        const prevQty = Number(prod.currentStock || 0);
+        const nextFloorQty = Number(Math.max(0, prevQty - deductQty).toFixed(4));
+        const synced = StoreService.applyFloorStockDeltaToProduct(prod, nextFloorQty);
+
+        const mov: InventoryMovement = {
+          id: generateUUID(),
+          shopId: shop.id,
+          shopName: shop.name,
+          productId: prod.id,
+          productName: prod.name,
+          previousQty: prevQty,
+          changeQty: -deductQty,
+          newQty: nextFloorQty,
+          type: 'ADJUSTMENT',
+          reason: `Stock Loan to ${debtorName} [${shop.name}]`,
+          costValue: Number((deductQty * Number(prod.purchasePrice || 0)).toFixed(2)),
+          referenceId: id,
+          userId: user.id,
+          userName: user.name,
+          createdAt: now,
+        };
+        movementsToAdd.push(mov);
+
+        db.enqueueSync({
+          id: generateUUID(),
+          operation: 'STOCK_ADJUSTMENT',
+          entityType: 'INVENTORY',
+          entityId: mov.id,
+          payload: { ...mov, adjustmentMode: 'OUT' },
+          status: 'PENDING',
+          createdAt: now,
+        });
+
+        return {
+          ...synced,
+          currentStock: nextFloorQty,
+          updatedAt: now,
+        };
+      });
+
+      db.saveProducts(updatedProducts);
+      if (movementsToAdd.length > 0) {
+        db.saveMovements([...movementsToAdd, ...db.getMovements()]);
+      }
+
+      const initialStatus = this.calculateStatus({
+        id,
+        type: 'WE_DEMAND',
+        debtorName,
+        amount: totalAmt,
+        paidAmount: 0,
+        remainingAmount: totalAmt,
+        dueDate: input.dueDate,
+        status: 'PENDING',
+        createdByUserId: user.id,
+        createdByName: user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const record: DebtRecord = {
+        id,
+        type: 'WE_DEMAND',
+        debtorName,
+        productDescription: description,
+        amount: totalAmt,
+        paidAmount: 0,
+        remainingAmount: totalAmt,
+        payments: [],
+        dueDate: input.dueDate || undefined,
+        contact: (input.contact || '').trim() || undefined,
+        notes: (input.notes || '').trim() || undefined,
+        status: initialStatus,
+        createdByUserId: user.id,
+        createdByName: user.name,
+        shopId: shop.id,
+        shopName: shop.name,
+        assistantName: input.assistantName?.trim() || undefined,
+        isStockLoan: true,
+        stockDeducted: true,
+        items: loanItems,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      db.addDebt(record);
+
+      db.enqueueSync({
+        id: generateUUID(),
+        operation: 'CREATE_DEBT',
+        entityType: 'DEBT',
+        entityId: record.id,
+        payload: record,
+        status: 'PENDING',
+        createdAt: now,
+      });
+
+      db.addAuditLog({
+        id: generateUUID(),
+        userId: user.id,
+        userName: user.name,
+        action: 'CREATE_STOCK_LOAN',
+        details: `Lent ${loanItems.length} stock item(s) from [${shop.name}] to ${debtorName} totaling ${totalAmt}`,
+        entityType: 'DEBT',
+        entityId: record.id,
+        shopId: shop.id,
+        timestamp: now,
+      });
+
+      return { success: true, debt: record };
+    }
+
     const totalAmt = Math.max(0, Number(input.amount) || 0);
     const paidAmt = Math.min(totalAmt, Math.max(0, Number(input.paidAmount) || 0));
     const remainingAmt = Math.max(0, Number((totalAmt - paidAmt).toFixed(2)));
+    const resolvedShopName =
+      input.shopName ||
+      (input.shopId ? db.getShops().find(s => s.id === input.shopId)?.name : undefined);
 
     const initialStatus = this.calculateStatus({
       id,
       type: input.type,
-      debtorName: input.debtorName.trim(),
+      debtorName,
       amount: totalAmt,
       paidAmount: paidAmt,
       remainingAmount: remainingAmt,
@@ -317,7 +594,7 @@ export class DebtService {
     const record: DebtRecord = {
       id,
       type: input.type,
-      debtorName: input.debtorName.trim(),
+      debtorName,
       productDescription: (input.productDescription || '').trim(),
       amount: totalAmt,
       paidAmount: paidAmt,
@@ -337,6 +614,7 @@ export class DebtService {
       createdByUserId: user.id,
       createdByName: user.name,
       shopId: input.shopId || undefined,
+      shopName: resolvedShopName,
       createdAt: now,
       updatedAt: now,
     };
@@ -353,7 +631,7 @@ export class DebtService {
       createdAt: now,
     });
 
-    return record;
+    return { success: true, debt: record };
   }
 
   /**
@@ -535,7 +813,7 @@ export class DebtService {
           ]
         : [];
 
-    const created = this.createDebt(
+    const createdRes = this.createDebt(
       {
         id: debtId,
         type: 'THEY_DEMAND',
@@ -552,7 +830,7 @@ export class DebtService {
       user
     );
 
-    return created;
+    return createdRes.debt;
   }
 
   /**
@@ -561,7 +839,7 @@ export class DebtService {
   public static removePurchaseLinkedDebt(purchaseId: string, user?: User): boolean {
     const existing = this.findPurchaseLinkedDebt(purchaseId);
     if (!existing) return false;
-    return this.deleteDebt(existing.id, user);
+    return this.deleteDebt(existing.id, user).success;
   }
 
   /**
@@ -577,7 +855,13 @@ export class DebtService {
       paymentMethod?: string;
       notes?: string;
     }
-  ): { success: boolean; debt?: DebtRecord; settledPurchase?: Purchase; error?: string } {
+  ): {
+    success: boolean;
+    debt?: DebtRecord;
+    settledPurchase?: Purchase;
+    createdSale?: Sale;
+    error?: string;
+  } {
     const rawDebts = db.getDebts();
     const existing = rawDebts.find(d => d.id === debtId);
     if (!existing) {
@@ -658,6 +942,117 @@ export class DebtService {
         : {}),
     };
 
+    let createdSale: Sale | undefined;
+
+    // Auto-convert Stock Loan to a completed Sale on full payment WITHOUT deducting stock a second time
+    if (
+      isFullyPaid &&
+      existing.type === 'WE_DEMAND' &&
+      existing.isStockLoan &&
+      !existing.convertedSaleId &&
+      Array.isArray(existing.items) &&
+      existing.items.length > 0
+    ) {
+      const saleId = generateUUID();
+      const receiptNumber = generateReceiptNumber();
+      const saleShopId = existing.shopId || '';
+      const saleShopName =
+        existing.shopName ||
+        (saleShopId ? db.getShops().find(s => s.id === saleShopId)?.name : undefined) ||
+        'Shop';
+      const saleCreatedAt = this.buildTimestampForLocalDate(paymentDate, now);
+
+      const saleItems: SaleItem[] = existing.items.map(item => ({
+        id: generateUUID(),
+        saleId,
+        shopId: saleShopId,
+        productId: item.productId,
+        productName: item.productName,
+        sku: item.sku || '',
+        unitPrice: Number(item.unitPrice || 0),
+        purchasePrice: Number(item.purchasePrice || 0),
+        quantity: Number(item.quantity || 0),
+        discount: 0,
+        total: Number(item.total ?? Number(item.quantity || 0) * Number(item.unitPrice || 0)),
+        referencePrice: Number(item.unitPrice || 0),
+        referenceType: 'SELLING',
+      }));
+
+      const subtotal = Number(
+        saleItems.reduce((sum, i) => sum + Number(i.total || 0), 0).toFixed(2)
+      );
+      const totalCostOfGoods = Number(
+        saleItems
+          .reduce((sum, i) => sum + Number(i.quantity || 0) * Number(i.purchasePrice || 0), 0)
+          .toFixed(2)
+      );
+      const finalTotal = Number(existing.amount.toFixed(2));
+      const grossProfit = Number((finalTotal - totalCostOfGoods).toFixed(2));
+      const salePaymentMethod = this.normalizeSalePaymentMethod(options?.paymentMethod);
+
+      const saleNotesParts = [`Stock Loan Paid - ${existing.debtorName}`];
+      if (options?.notes?.trim()) {
+        saleNotesParts.push(options.notes.trim());
+      }
+
+      createdSale = {
+        id: saleId,
+        receiptNumber,
+        shopId: saleShopId,
+        shopName: saleShopName,
+        sellerId: user.id,
+        sellerName: user.name,
+        assistantName: existing.assistantName?.trim() || undefined,
+        subtotal,
+        discount: 0,
+        tax: 0,
+        total: finalTotal,
+        costOfGoods: totalCostOfGoods,
+        grossProfit,
+        paymentMethod: salePaymentMethod,
+        amountReceived: finalTotal,
+        change: 0,
+        status: 'COMPLETED',
+        notes: saleNotesParts.join(' · '),
+        saleDate: paymentDate,
+        createdAt: saleCreatedAt,
+        items: saleItems,
+      };
+
+      // Save sale WITHOUT deducting stock again (stock was already deducted when lent)
+      db.saveSales([createdSale, ...db.getSales()]);
+
+      db.enqueueSync({
+        id: generateUUID(),
+        operation: 'CREATE_SALE',
+        entityType: 'SALE',
+        entityId: saleId,
+        payload: {
+          ...createdSale,
+          skipStockDeduction: true,
+          fromStockLoan: true,
+        },
+        status: 'PENDING',
+        createdAt: now,
+      });
+
+      db.addAuditLog({
+        id: generateUUID(),
+        userId: user.id,
+        userName: user.name,
+        action: 'CREATE_SALE',
+        details: `Auto-created Sale ${receiptNumber} from paid stock loan for ${existing.debtorName} (${finalTotal}) on ${paymentDate} [No extra stock deduction]`,
+        entityType: 'SALE',
+        entityId: saleId,
+        shopId: saleShopId || undefined,
+        timestamp: now,
+      });
+
+      patch.convertedSaleId = saleId;
+      patch.convertedReceiptNumber = receiptNumber;
+      patch.convertedSaleDate = paymentDate;
+    }
+
     db.updateDebt(debtId, patch);
 
     const updated: DebtRecord = { ...existing, ...patch };
@@ -725,7 +1120,7 @@ export class DebtService {
       }
     }
 
-    return { success: true, debt: updated, settledPurchase };
+    return { success: true, debt: updated, settledPurchase, createdSale };
   }
 
   /**
@@ -1013,30 +1408,206 @@ export class DebtService {
   }
 
   /**
-   * Update an existing debt record with ownership check
+   * Update an existing debt record (supports editing items & syncing stock deltas for unpaid stock loans)
    */
-  public static updateDebt(debtId: string, patch: Partial<DebtRecord>, currentUser?: User): boolean {
+  public static updateDebt(
+    debtId: string,
+    rawPatch: Partial<DebtRecord> & { editItems?: StockLoanItemInput[] },
+    currentUser?: User
+  ): { success: boolean; debt?: DebtRecord; error?: string } {
     const rawDebts = db.getDebts();
     const existing = rawDebts.find(d => d.id === debtId);
-    if (!existing) return false;
-
-    if (currentUser && !this.canUserAccessDebt(existing, currentUser)) {
-      return false;
+    if (!existing) {
+      return { success: false, error: 'Rekodi ya deni haikupatikana / Debt not found.' };
     }
 
-    if (patch.amount !== undefined) {
+    if (currentUser && !this.canUserAccessDebt(existing, currentUser)) {
+      return {
+        success: false,
+        error: 'Huna ruhusa ya kuhariri deni hili / Permission denied.',
+      };
+    }
+
+    const { editItems, ...patch } = rawPatch;
+    const now = new Date().toISOString();
+
+    if (existing.isStockLoan && Array.isArray(editItems)) {
+      if (existing.convertedSaleId || existing.status === 'PAID') {
+        return {
+          success: false,
+          error: 'Mkopo uliolipwa na kuwa mauzo hauwezi kubadilishwa bidhaa.',
+        };
+      }
+      if (editItems.length === 0) {
+        return { success: false, error: 'Ongeza angalau bidhaa moja kwenye mkopo wa stock.' };
+      }
+
+      const shopId = patch.shopId || existing.shopId;
+      const shop = shopId ? db.getShops().find(s => s.id === shopId) : undefined;
+      if (!shop) {
+        return { success: false, error: 'Duka la mkopo huu halikupatikana.' };
+      }
+
+      const oldQtyMap = new Map<string, number>();
+      for (const oldItem of existing.items || []) {
+        oldQtyMap.set(
+          oldItem.productId,
+          Number(((oldQtyMap.get(oldItem.productId) || 0) + Number(oldItem.quantity || 0)).toFixed(4))
+        );
+      }
+
+      const newQtyMap = new Map<string, number>();
+      for (const itemIn of editItems) {
+        const qty = Number(itemIn.quantity);
+        const price = Number(itemIn.unitPrice);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          return { success: false, error: 'Kiasi cha bidhaa lazima kiwe zaidi ya 0.' };
+        }
+        if (!Number.isFinite(price) || price <= 0) {
+          return { success: false, error: 'Bei ya bidhaa lazima iwe zaidi ya 0.' };
+        }
+        newQtyMap.set(
+          itemIn.productId,
+          Number(((newQtyMap.get(itemIn.productId) || 0) + qty).toFixed(4))
+        );
+      }
+
+      const products = db.getProducts();
+      const nextLoanItems: DebtLoanItem[] = [];
+
+      for (const itemIn of editItems) {
+        const prod = products.find(p => p.id === itemIn.productId && p.shopId === shop.id);
+        if (!prod) {
+          return { success: false, error: `Bidhaa haikupatikana kwenye duka ${shop.name}.` };
+        }
+        if (prod.status !== 'ACTIVE') {
+          return { success: false, error: `Bidhaa "${prod.name}" imezimwa.` };
+        }
+        const newTotalForProd = newQtyMap.get(prod.id) || 0;
+        const oldTotalForProd = oldQtyMap.get(prod.id) || 0;
+        const delta = Number((newTotalForProd - oldTotalForProd).toFixed(4));
+        const available = Number(prod.currentStock || 0);
+        if (delta > 0 && delta > available + 0.0001) {
+          return {
+            success: false,
+            error: `Stock haitoshi kwa "${prod.name}". Kiwango cha juu unachoweza kuweka ni ${Number((available + oldTotalForProd).toFixed(4))} ${prod.unit || 'pcs'}.`,
+          };
+        }
+
+        const qty = Number(Number(itemIn.quantity).toFixed(4));
+        const unitPrice = Number(Number(itemIn.unitPrice).toFixed(2));
+        nextLoanItems.push({
+          id: generateUUID(),
+          productId: prod.id,
+          productName: prod.name,
+          variation: prod.variation,
+          sku: prod.sku,
+          unit: prod.unit || 'pcs',
+          quantity: qty,
+          purchasePrice: Number(prod.purchasePrice || 0),
+          unitPrice,
+          total: Number((qty * unitPrice).toFixed(2)),
+        });
+      }
+
+      const newTotalAmt = Number(
+        nextLoanItems.reduce((sum, i) => sum + i.total, 0).toFixed(2)
+      );
+      const currentPaid = Number(existing.paidAmount || 0);
+      if (newTotalAmt + 0.005 < currentPaid) {
+        return {
+          success: false,
+          error: `Jumla mpya (${newTotalAmt.toLocaleString()}) haiwezi kuwa ndogo kuliko kiasi kilichokwisha lipwa (${currentPaid.toLocaleString()}).`,
+        };
+      }
+
+      // Apply stock deltas for every product in oldQtyMap U newQtyMap
+      const affectedIds = new Set<string>([...oldQtyMap.keys(), ...newQtyMap.keys()]);
+      const movementsToAdd: InventoryMovement[] = [];
+      const actorId = currentUser?.id || existing.createdByUserId;
+      const actorName = currentUser?.name || existing.createdByName;
+      const targetDebtor = (patch.debtorName || existing.debtorName).trim();
+
+      const updatedProducts = products.map(prod => {
+        if (!affectedIds.has(prod.id) || prod.shopId !== shop.id) return prod;
+        const oldQ = oldQtyMap.get(prod.id) || 0;
+        const newQ = newQtyMap.get(prod.id) || 0;
+        const delta = Number((newQ - oldQ).toFixed(4)); // >0 means deduct more; <0 means return stock
+        if (Math.abs(delta) < 0.0001) return prod;
+
+        const prevQty = Number(prod.currentStock || 0);
+        const nextFloorQty = Number(Math.max(0, prevQty - delta).toFixed(4));
+        const synced = StoreService.applyFloorStockDeltaToProduct(prod, nextFloorQty);
+
+        const mov: InventoryMovement = {
+          id: generateUUID(),
+          shopId: shop.id,
+          shopName: shop.name,
+          productId: prod.id,
+          productName: prod.name,
+          previousQty: prevQty,
+          changeQty: Number((-delta).toFixed(4)),
+          newQty: nextFloorQty,
+          type: delta > 0 ? 'ADJUSTMENT' : 'RETURN',
+          reason: `Stock Loan Edit (${targetDebtor}) [${shop.name}]`,
+          costValue: Number((Math.abs(delta) * Number(prod.purchasePrice || 0)).toFixed(2)),
+          referenceId: existing.id,
+          userId: actorId,
+          userName: actorName,
+          createdAt: now,
+        };
+        movementsToAdd.push(mov);
+
+        db.enqueueSync({
+          id: generateUUID(),
+          operation: 'STOCK_ADJUSTMENT',
+          entityType: 'INVENTORY',
+          entityId: mov.id,
+          payload: { ...mov, adjustmentMode: delta > 0 ? 'OUT' : 'IN' },
+          status: 'PENDING',
+          createdAt: now,
+        });
+
+        return {
+          ...synced,
+          currentStock: nextFloorQty,
+          updatedAt: now,
+        };
+      });
+
+      db.saveProducts(updatedProducts);
+      if (movementsToAdd.length > 0) {
+        db.saveMovements([...movementsToAdd, ...db.getMovements()]);
+      }
+
+      const newRemaining = Math.max(0, Number((newTotalAmt - currentPaid).toFixed(2)));
+      patch.items = nextLoanItems;
+      patch.shopId = shop.id;
+      patch.shopName = shop.name;
+      patch.amount = newTotalAmt;
+      patch.paidAmount = currentPaid;
+      patch.remainingAmount = newRemaining;
+      patch.productDescription =
+        (patch.productDescription || '').trim() || this.buildLoanDescription(nextLoanItems);
+      patch.status = this.calculateStatus({
+        ...existing,
+        ...patch,
+        amount: newTotalAmt,
+        paidAmount: currentPaid,
+        remainingAmount: newRemaining,
+      });
+    } else if (patch.amount !== undefined) {
       const paid = patch.paidAmount !== undefined ? patch.paidAmount : existing.paidAmount || 0;
-      patch.remainingAmount = Math.max(0, patch.amount - paid);
+      patch.remainingAmount = Math.max(0, Number((patch.amount - paid).toFixed(2)));
       if (patch.remainingAmount <= 0) {
         patch.status = 'PAID';
       }
     }
 
-    const now = new Date().toISOString();
     patch.updatedAt = now;
     db.updateDebt(debtId, patch);
 
-    const updated = { ...existing, ...patch };
+    const updated: DebtRecord = { ...existing, ...patch };
     db.enqueueSync({
       id: generateUUID(),
       operation: 'UPDATE_DEBT',
@@ -1074,19 +1645,167 @@ export class DebtService {
       }
     }
 
-    return true;
+    return { success: true, debt: updated };
   }
 
   /**
-   * Delete a debt record with ownership check
+   * Void an unpaid debt: restores lent stock back to shop (if stock loan) and deletes the full debt.
    */
-  public static deleteDebt(debtId: string, currentUser?: User): boolean {
+  public static voidDebt(
+    debtId: string,
+    currentUser?: User
+  ): { success: boolean; restockedCount?: number; error?: string } {
     const rawDebts = db.getDebts();
     const existing = rawDebts.find(d => d.id === debtId);
-    if (!existing) return false;
+    if (!existing) {
+      return { success: false, error: 'Rekodi ya deni haikupatikana / Debt not found.' };
+    }
+
+    if (
+      currentUser &&
+      !isPlatformAdmin(currentUser) &&
+      !hasAdminAccess(currentUser) &&
+      !currentUser.permissions?.canManageDebts &&
+      existing.createdByUserId !== currentUser.id
+    ) {
+      return { success: false, error: 'Huna ruhusa ya ku-void deni hili.' };
+    }
 
     if (currentUser && !this.canUserAccessDebt(existing, currentUser)) {
-      return false;
+      return { success: false, error: 'Huna ruhusa ya ku-void deni hili.' };
+    }
+
+    if (existing.status === 'PAID' || existing.convertedSaleId) {
+      return {
+        success: false,
+        error: 'Deni lililokwisha lipwa haliwezi ku-void. Tumia kitufe cha Futa (Delete) badala yake.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    let restockedCount = 0;
+
+    if (
+      existing.isStockLoan &&
+      existing.stockDeducted &&
+      !existing.convertedSaleId &&
+      Array.isArray(existing.items) &&
+      existing.items.length > 0
+    ) {
+      const returnQtyByProduct = new Map<string, number>();
+      for (const item of existing.items) {
+        const qty = Number(item.quantity || 0);
+        if (qty > 0) {
+          returnQtyByProduct.set(
+            item.productId,
+            Number(((returnQtyByProduct.get(item.productId) || 0) + qty).toFixed(4))
+          );
+        }
+      }
+
+      const products = db.getProducts();
+      const movementsToAdd: InventoryMovement[] = [];
+      const actorId = currentUser?.id || existing.createdByUserId;
+      const actorName = currentUser?.name || existing.createdByName;
+      const shopName =
+        existing.shopName ||
+        (existing.shopId ? db.getShops().find(s => s.id === existing.shopId)?.name : undefined) ||
+        'Shop';
+
+      const updatedProducts = products.map(prod => {
+        const returnQty = returnQtyByProduct.get(prod.id);
+        if (!returnQty) return prod;
+        if (existing.shopId && prod.shopId !== existing.shopId) return prod;
+
+        restockedCount += 1;
+        const prevQty = Number(prod.currentStock || 0);
+        const nextFloorQty = Number((prevQty + returnQty).toFixed(4));
+        const synced = StoreService.applyFloorStockDeltaToProduct(prod, nextFloorQty);
+
+        const mov: InventoryMovement = {
+          id: generateUUID(),
+          shopId: prod.shopId,
+          shopName,
+          productId: prod.id,
+          productName: prod.name,
+          previousQty: prevQty,
+          changeQty: returnQty,
+          newQty: nextFloorQty,
+          type: 'VOID_RETURN',
+          reason: `Voided Stock Loan (${existing.debtorName}) [${shopName}]`,
+          costValue: Number((returnQty * Number(prod.purchasePrice || 0)).toFixed(2)),
+          referenceId: existing.id,
+          userId: actorId,
+          userName: actorName,
+          createdAt: now,
+        };
+        movementsToAdd.push(mov);
+
+        db.enqueueSync({
+          id: generateUUID(),
+          operation: 'STOCK_ADJUSTMENT',
+          entityType: 'INVENTORY',
+          entityId: mov.id,
+          payload: { ...mov, adjustmentMode: 'IN' },
+          status: 'PENDING',
+          createdAt: now,
+        });
+
+        return {
+          ...synced,
+          currentStock: nextFloorQty,
+          updatedAt: now,
+        };
+      });
+
+      db.saveProducts(updatedProducts);
+      if (movementsToAdd.length > 0) {
+        db.saveMovements([...movementsToAdd, ...db.getMovements()]);
+      }
+    }
+
+    db.deleteDebt(debtId);
+
+    db.enqueueSync({
+      id: generateUUID(),
+      operation: 'DELETE_DEBT',
+      entityType: 'DEBT',
+      entityId: debtId,
+      payload: { id: debtId },
+      status: 'PENDING',
+      createdAt: now,
+    });
+
+    db.addAuditLog({
+      id: generateUUID(),
+      userId: currentUser?.id || existing.createdByUserId,
+      userName: currentUser?.name || existing.createdByName,
+      action: 'VOID_DEBT',
+      details: `Voided debt for ${existing.debtorName} (${existing.amount})${restockedCount > 0 ? ` — restored ${restockedCount} product(s) to stock` : ''}`,
+      entityType: 'DEBT',
+      entityId: debtId,
+      shopId: existing.shopId,
+      timestamp: now,
+    });
+
+    return { success: true, restockedCount };
+  }
+
+  /**
+   * Permanently delete a debt record WITHOUT returning stock and without deleting converted sales.
+   */
+  public static deleteDebt(
+    debtId: string,
+    currentUser?: User
+  ): { success: boolean; error?: string } {
+    const rawDebts = db.getDebts();
+    const existing = rawDebts.find(d => d.id === debtId);
+    if (!existing) {
+      return { success: false, error: 'Rekodi ya deni haikupatikana / Debt not found.' };
+    }
+
+    if (currentUser && !this.canUserAccessDebt(existing, currentUser)) {
+      return { success: false, error: 'Huna ruhusa ya kufuta deni hili.' };
     }
 
     db.deleteDebt(debtId);
@@ -1101,6 +1820,6 @@ export class DebtService {
       createdAt: new Date().toISOString(),
     });
 
-    return true;
+    return { success: true };
   }
 }

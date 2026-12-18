@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import {
   BusinessSettings,
   Category,
+  DebtRecord,
   InventoryMovement,
   Product,
   Purchase,
@@ -11,7 +12,7 @@ import {
   Shop,
   StockTransfer,
 } from '../types';
-import { formatCurrency, formatDateTime } from './formatters';
+import { formatCurrency, formatDate, formatDateTime } from './formatters';
 import { formatSaleDisplayDateTime, getSaleEffectiveDateObj } from './saleDate';
 import { formatSaleEditDetails, SaleEditsPrintMeta } from './saleEditsPrint';
 import { MovementsPrintMeta } from './movementsPrint';
@@ -3917,6 +3918,400 @@ export async function printProductsCatalogPdf(
     paperSize: 'a4',
   });
 }
+
+// =====================================================================
+// DEBT LEDGER & DEBT DETAIL STATEMENT PDFs (DebtManagement.tsx)
+// =====================================================================
+export interface DebtLedgerPdfMeta {
+  title: string;
+  scopeSlug: string;
+  filterNotes?: string;
+}
+
+export function buildDebtLedgerPdfDoc(
+  debts: DebtRecord[],
+  settings: BusinessSettings,
+  meta: DebtLedgerPdfMeta
+): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const symbol = settings?.currencySymbol || 'TSh';
+  const biz = settings?.businessName || 'Sales Control';
+
+  let totalAmount = 0;
+  let totalPaid = 0;
+  let totalRemaining = 0;
+  let stockLoansCount = 0;
+
+  for (const d of debts) {
+    const amt = Number(d.amount) || 0;
+    const paid = d.paidAmount !== undefined ? Number(d.paidAmount) || 0 : d.status === 'PAID' ? amt : 0;
+    const rem =
+      d.remainingAmount !== undefined
+        ? Number(d.remainingAmount) || 0
+        : d.status === 'PAID'
+        ? 0
+        : Math.max(0, amt - paid);
+    totalAmount += amt;
+    totalPaid += paid;
+    totalRemaining += rem;
+    if (d.isStockLoan) stockLoansCount += 1;
+  }
+
+  let y = drawBanner(
+    doc,
+    meta.title || 'DEBT LEDGER REPORT',
+    `${biz}${settings?.tagline ? ` | ${settings.tagline}` : ''}`,
+    [
+      `Generated: ${new Date().toLocaleString()}`,
+      `Records: ${debts.length} (${stockLoansCount} Stock Loan${stockLoansCount === 1 ? '' : 's'})`,
+      settings?.phone ? `Phone: ${settings.phone}` : settings?.address || '',
+    ].filter(Boolean),
+    COLORS.navy
+  );
+
+  y = drawMetaStrip(doc, y, [
+    { label: 'Report Scope', value: meta.title || 'Debt Ledger' },
+    { label: 'Active Filters', value: meta.filterNotes || 'Scope: All Records' },
+    { label: 'Total Records', value: `${debts.length} record(s)` },
+  ]);
+
+  y = drawKpiRow(doc, y, [
+    { label: 'Total Debt Amount', value: formatCurrency(totalAmount, symbol), color: COLORS.navy },
+    { label: 'Total Paid', value: formatCurrency(totalPaid, symbol), color: COLORS.emerald },
+    { label: 'Total Outstanding', value: formatCurrency(totalRemaining, symbol), color: COLORS.amber },
+    { label: 'Stock Loans', value: `${stockLoansCount} / ${debts.length}`, color: COLORS.blue },
+  ]);
+
+  const rows =
+    debts.length === 0
+      ? [['-', '-', 'No debt records match the active filter.', '-', '-', '-', '-', '-', '-']]
+      : debts.map((d, idx) => {
+          const isPaid = d.status === 'PAID';
+          const paid = d.paidAmount !== undefined ? Number(d.paidAmount) || 0 : isPaid ? d.amount : 0;
+          const rem =
+            d.remainingAmount !== undefined
+              ? Number(d.remainingAmount) || 0
+              : isPaid
+              ? 0
+              : Math.max(0, d.amount - paid);
+
+          const typeLines = [
+            d.type === 'WE_DEMAND' ? 'Tunadai' : 'Wanatudai',
+            d.isStockLoan ? 'Stock Loan' : 'Manual',
+          ];
+
+          const debtorLines = [
+            d.debtorName,
+            d.contact ? `Tel: ${d.contact}` : '',
+            d.shopName ? `${d.shopName}${d.assistantName ? ` | ${d.assistantName}` : ''}` : '',
+          ];
+
+          const descLines = [
+            d.productDescription || '-',
+            d.convertedReceiptNumber ? `Sale #${d.convertedReceiptNumber}` : '',
+            d.notes || '',
+          ];
+
+          return [
+            String(idx + 1),
+            pdfSafeMultiline(typeLines),
+            pdfSafeMultiline(debtorLines),
+            pdfSafeMultiline(descLines),
+            pdfSafe(formatCurrency(d.amount, symbol)),
+            pdfSafe(formatCurrency(paid, symbol)),
+            pdfSafe(formatCurrency(rem, symbol)),
+            pdfSafe(d.dueDate ? formatDate(d.dueDate) : '-'),
+            pdfSafe(d.status),
+          ];
+        });
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 12, right: 12, bottom: 15 },
+    rowPageBreak: 'avoid',
+    head: [
+      ['#', 'Type', 'Debtor / Entity', 'Products / Description', 'Total', 'Paid', 'Remaining', 'Due Date', 'Status'],
+    ],
+    body: rows,
+    foot:
+      debts.length > 0
+        ? [
+            [
+              '',
+              '',
+              `TOTAL (${debts.length} RECORD${debts.length === 1 ? '' : 'S'})`,
+              '',
+              pdfSafe(formatCurrency(totalAmount, symbol)),
+              pdfSafe(formatCurrency(totalPaid, symbol)),
+              pdfSafe(formatCurrency(totalRemaining, symbol)),
+              '',
+              '',
+            ],
+          ]
+        : undefined,
+    styles: {
+      fontSize: 7.4,
+      cellPadding: { top: 2.5, right: 2.2, bottom: 2.5, left: 2.2 },
+      textColor: COLORS.slate900,
+      overflow: 'linebreak',
+      valign: 'top',
+      lineColor: COLORS.slate200,
+      lineWidth: 0.2,
+    },
+    headStyles: {
+      fillColor: COLORS.navy,
+      textColor: COLORS.white,
+      fontStyle: 'bold',
+      fontSize: 7.5,
+      valign: 'middle',
+    },
+    footStyles: {
+      fillColor: COLORS.slate100,
+      textColor: COLORS.slate900,
+      fontStyle: 'bold',
+      fontSize: 7.6,
+    },
+    alternateRowStyles: { fillColor: COLORS.slate50 },
+    columnStyles: {
+      0: { cellWidth: 9, halign: 'center', textColor: COLORS.slate500 },
+      1: { cellWidth: 23, fontStyle: 'bold' },
+      2: { cellWidth: 46, fontStyle: 'bold' },
+      3: { cellWidth: 68 },
+      4: { cellWidth: 26, halign: 'right' },
+      5: { cellWidth: 26, halign: 'right', textColor: COLORS.emerald, fontStyle: 'bold' },
+      6: { cellWidth: 27, halign: 'right', textColor: COLORS.amber, fontStyle: 'bold' },
+      7: { cellWidth: 23, halign: 'center' },
+      8: { cellWidth: 25, halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 8) {
+        const val = String(data.cell.raw || '').toUpperCase();
+        if (val === 'PAID') {
+          data.cell.styles.textColor = COLORS.emerald;
+        } else if (val === 'OVERDUE') {
+          data.cell.styles.textColor = COLORS.rose;
+        } else if (val === 'DUE_TODAY') {
+          data.cell.styles.textColor = COLORS.amber;
+        } else if (val === 'PARTIALLY_PAID') {
+          data.cell.styles.textColor = COLORS.blue;
+        }
+      }
+    },
+  });
+
+  applyPageFooters(doc, `${biz} - ${meta.title || 'Debt Ledger Report'}`);
+  return doc;
+}
+
+export async function downloadDebtLedgerPdf(
+  debts: DebtRecord[],
+  settings: BusinessSettings,
+  meta: DebtLedgerPdfMeta
+): Promise<boolean> {
+  const doc = buildDebtLedgerPdfDoc(debts, settings, meta);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return triggerPdfDownload(doc, `debt_ledger_${meta.scopeSlug || 'all'}_${stamp}.pdf`);
+}
+
+export async function printDebtLedgerPdf(
+  debts: DebtRecord[],
+  settings: BusinessSettings,
+  meta: DebtLedgerPdfMeta
+): Promise<PrintPdfResult> {
+  const doc = buildDebtLedgerPdfDoc(debts, settings, meta);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return triggerPdfPrint(
+    doc,
+    `${meta.title || 'Debt Ledger Report'} (${stamp})`,
+    `debt_ledger_${meta.scopeSlug || 'all'}_${stamp}.pdf`,
+    { orientation: 'landscape', paperSize: 'a4' }
+  );
+}
+
+export function buildDebtDetailPdfDoc(
+  debt: DebtRecord,
+  settings: BusinessSettings
+): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const symbol = settings?.currencySymbol || 'TSh';
+  const biz = settings?.businessName || 'Sales Control';
+
+  const isPaid = debt.status === 'PAID';
+  const paidAmt = debt.paidAmount !== undefined ? Number(debt.paidAmount) || 0 : isPaid ? debt.amount : 0;
+  const remAmt =
+    debt.remainingAmount !== undefined
+      ? Number(debt.remainingAmount) || 0
+      : isPaid
+      ? 0
+      : Math.max(0, debt.amount - paidAmt);
+
+  const typeLabel =
+    debt.type === 'WE_DEMAND'
+      ? debt.isStockLoan
+        ? 'Tunadai (Stock Loan)'
+        : 'Tunadai (We Demand)'
+      : 'Wanatudai (They Demand)';
+
+  let y = drawBanner(
+    doc,
+    'DEBT STATEMENT & HISTORY',
+    `${biz}${settings?.address ? ` | ${settings.address}` : ''}`,
+    [
+      `Debtor: ${debt.debtorName}`,
+      `Status: ${debt.status}`,
+      `Generated: ${new Date().toLocaleString()}`,
+    ],
+    debt.type === 'WE_DEMAND' ? COLORS.emerald : COLORS.amber
+  );
+
+  y = drawMetaStrip(doc, y, [
+    { label: 'Debtor / Entity', value: `${debt.debtorName}${debt.contact ? ` (${debt.contact})` : ''}` },
+    { label: 'Type', value: typeLabel },
+    {
+      label: 'Dates',
+      value: `Created: ${formatDate(debt.createdAt)}${debt.dueDate ? ` | Due: ${formatDate(debt.dueDate)}` : ''}`,
+    },
+  ]);
+
+  if (debt.shopName || debt.assistantName || debt.convertedReceiptNumber) {
+    y = drawMetaStrip(doc, y, [
+      { label: 'Shop / Source', value: debt.shopName || 'N/A' },
+      { label: 'Sales Assistant', value: debt.assistantName || '-' },
+      {
+        label: 'Converted Sale Receipt',
+        value: debt.convertedReceiptNumber
+          ? `#${debt.convertedReceiptNumber} (${debt.convertedSaleDate || debt.paidAt || '-'})`
+          : 'Not converted yet',
+      },
+    ]);
+  }
+
+  y = drawKpiRow(doc, y, [
+    { label: 'Total Debt', value: formatCurrency(debt.amount, symbol), color: COLORS.navy },
+    { label: 'Paid Amount', value: formatCurrency(paidAmt, symbol), color: COLORS.emerald },
+    { label: 'Remaining Balance', value: formatCurrency(remAmt, symbol), color: remAmt <= 0 ? COLORS.emerald : COLORS.amber },
+  ]);
+
+  if (debt.productDescription || debt.notes) {
+    const pageW = doc.internal.pageSize.getWidth();
+    doc.setFillColor(...COLORS.slate50);
+    doc.setDrawColor(...COLORS.slate200);
+    const descText = pdfSafeMultiline([
+      debt.productDescription ? `Description: ${debt.productDescription}` : '',
+      debt.notes ? `Notes: ${debt.notes}` : '',
+    ]);
+    const wrapped = doc.splitTextToSize(descText, pageW - 30);
+    const boxH = Math.max(12, wrapped.length * 4.6 + 6);
+    doc.roundedRect(12, y, pageW - 24, boxH, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(...COLORS.slate900);
+    doc.text(wrapped, 15, y + 5.5);
+    y += boxH + 5;
+  }
+
+  // Stock Loan Items Table
+  if (debt.isStockLoan && Array.isArray(debt.items) && debt.items.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(...COLORS.slate900);
+    doc.text(pdfSafe(`Lent Stock Items (${debt.shopName || 'Shop'})`), 12, y + 2);
+    y += 4.5;
+
+    const itemRows = debt.items.map((item, idx) => [
+      String(idx + 1),
+      pdfSafe(`${item.productName}${item.variation ? ` (${item.variation})` : ''}${item.sku ? ` [${item.sku}]` : ''}`),
+      pdfSafe(`${formatQtyCompact(item.quantity)} ${item.unit || 'pcs'}`),
+      pdfSafe(formatCurrency(item.unitPrice, symbol)),
+      pdfSafe(formatCurrency(item.total, symbol)),
+    ]);
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 12, right: 12, bottom: 15 },
+      head: [['#', 'Product', 'Qty', 'Unit Price', 'Total']],
+      body: itemRows,
+      styles: { fontSize: 8.2, cellPadding: 2.5, textColor: COLORS.slate900 },
+      headStyles: { fillColor: COLORS.navy, textColor: COLORS.white, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: COLORS.slate50 },
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center' },
+        2: { cellWidth: 26, halign: 'right' },
+        3: { cellWidth: 32, halign: 'right' },
+        4: { cellWidth: 34, halign: 'right', fontStyle: 'bold', textColor: COLORS.emerald },
+      },
+    });
+    y = getLastTableY(doc, y + 25) + 7;
+  }
+
+  // Payment Installments Table
+  const pageH = doc.internal.pageSize.getHeight();
+  if (y > pageH - 42) {
+    doc.addPage();
+    y = 16;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(...COLORS.slate900);
+  doc.text('Payment Installment History', 12, y + 2);
+  y += 4.5;
+
+  const payments = debt.payments || [];
+  const paymentRows =
+    payments.length === 0
+      ? [['-', 'No payments recorded yet.', '-', '-', '-']]
+      : payments.map(p => [
+          pdfSafe(p.paymentDate || '-'),
+          pdfSafe(formatCurrency(p.amount, symbol)),
+          pdfSafe(p.paymentMethod || 'CASH'),
+          pdfSafe(p.remainingAfter !== undefined ? formatCurrency(p.remainingAfter, symbol) : '-'),
+          pdfSafe(`${p.paidByName || 'Cashier'}${p.notes ? `\n${p.notes}` : ''}`),
+        ]);
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 12, right: 12, bottom: 15 },
+    head: [['Date', 'Amount Paid', 'Method', 'Balance After', 'Recorded By / Notes']],
+    body: paymentRows,
+    styles: { fontSize: 8.2, cellPadding: 2.5, textColor: COLORS.slate900, overflow: 'linebreak' },
+    headStyles: { fillColor: COLORS.blueDark, textColor: COLORS.white, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: COLORS.slate50 },
+    columnStyles: {
+      0: { cellWidth: 26 },
+      1: { cellWidth: 32, halign: 'right', fontStyle: 'bold', textColor: COLORS.emerald },
+      2: { cellWidth: 28, halign: 'center' },
+      3: { cellWidth: 32, halign: 'right' },
+    },
+  });
+
+  applyPageFooters(doc, `${biz} - Debt Statement (${debt.debtorName})`);
+  return doc;
+}
+
+export async function downloadDebtDetailPdf(
+  debt: DebtRecord,
+  settings: BusinessSettings
+): Promise<boolean> {
+  const doc = buildDebtDetailPdfDoc(debt, settings);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return triggerPdfDownload(doc, `debt_statement_${debt.debtorName}_${stamp}.pdf`);
+}
+
+export async function printDebtDetailPdf(
+  debt: DebtRecord,
+  settings: BusinessSettings
+): Promise<PrintPdfResult> {
+  const doc = buildDebtDetailPdfDoc(debt, settings);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return triggerPdfPrint(
+    doc,
+    `Debt Statement - ${debt.debtorName}`,
+    `debt_statement_${debt.debtorName}_${stamp}.pdf`,
+    { orientation: 'portrait', paperSize: 'a4' }
+  );
+}
+
 
 
 

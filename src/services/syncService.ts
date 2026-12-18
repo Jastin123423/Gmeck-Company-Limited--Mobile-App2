@@ -1038,35 +1038,88 @@ export class SyncService {
       cloudData.debts.forEach((cloudDebt: any) => {
         const index = mergedDebts.findIndex(d => d.id === cloudDebt.id);
         const cloudPayments = paymentsByDebtId.get(cloudDebt.id);
-        const existingPayments = index !== -1 ? mergedDebts[index].payments || [] : [];
+        const existingDebt = index !== -1 ? mergedDebts[index] : undefined;
+        const existingPayments = existingDebt?.payments || [];
         const mergedPayments =
           cloudPayments && cloudPayments.length > 0 ? cloudPayments : existingPayments;
+
+        let parsedItems = existingDebt?.items;
+        const rawItems =
+          cloudDebt.items_json ??
+          cloudDebt.items ??
+          cloudDebt.loan_items_json ??
+          cloudDebt.loan_items;
+        if (Array.isArray(rawItems)) {
+          parsedItems = rawItems;
+        } else if (typeof rawItems === 'string' && rawItems.trim()) {
+          try {
+            const parsed = JSON.parse(rawItems);
+            if (Array.isArray(parsed)) parsedItems = parsed;
+          } catch {
+            // Keep existing items if malformed
+          }
+        }
+
+        const resolvedShopId = cloudDebt.shop_id || cloudDebt.shopId || undefined;
+        const resolvedShopName =
+          cloudDebt.shop_name ||
+          cloudDebt.shopName ||
+          (resolvedShopId ? db.getShops().find(s => s.id === resolvedShopId)?.name : undefined) ||
+          existingDebt?.shopName;
+
+        const rawIsStockLoan = cloudDebt.is_stock_loan ?? cloudDebt.isStockLoan;
+        const rawStockDeducted = cloudDebt.stock_deducted ?? cloudDebt.stockDeducted;
 
         const debtData = {
           id: cloudDebt.id,
           type: cloudDebt.type,
-          debtorName: cloudDebt.debtor_name,
-          productDescription: cloudDebt.product_description,
+          debtorName: cloudDebt.debtor_name ?? cloudDebt.debtorName,
+          productDescription: cloudDebt.product_description ?? cloudDebt.productDescription,
           amount: Number(cloudDebt.amount) || 0,
-          paidAmount: Number(cloudDebt.paid_amount) || 0,
+          paidAmount: Number(cloudDebt.paid_amount ?? cloudDebt.paidAmount) || 0,
           remainingAmount:
             cloudDebt.remaining_amount !== undefined && cloudDebt.remaining_amount !== null
               ? Number(cloudDebt.remaining_amount)
-              : Math.max(0, (Number(cloudDebt.amount) || 0) - (Number(cloudDebt.paid_amount) || 0)),
+              : Math.max(
+                  0,
+                  (Number(cloudDebt.amount) || 0) - (Number(cloudDebt.paid_amount ?? cloudDebt.paidAmount) || 0)
+                ),
           payments: mergedPayments,
-          dueDate: cloudDebt.due_date || undefined,
+          dueDate: cloudDebt.due_date || cloudDebt.dueDate || undefined,
           contact: cloudDebt.contact || undefined,
           notes: cloudDebt.notes || undefined,
           status: cloudDebt.status,
-          paidAt: cloudDebt.paid_at || undefined,
-          paidByUserId: cloudDebt.paid_by_user_id || undefined,
-          paidByName: cloudDebt.paid_by_name || undefined,
-          paymentNotes: cloudDebt.payment_notes || undefined,
-          createdByUserId: cloudDebt.created_by_user_id,
-          createdByName: cloudDebt.created_by_name,
-          shopId: cloudDebt.shop_id || undefined,
-          createdAt: cloudDebt.created_at,
-          updatedAt: cloudDebt.updated_at,
+          paidAt: cloudDebt.paid_at || cloudDebt.paidAt || undefined,
+          paidByUserId: cloudDebt.paid_by_user_id || cloudDebt.paidByUserId || undefined,
+          paidByName: cloudDebt.paid_by_name || cloudDebt.paidByName || undefined,
+          paymentNotes: cloudDebt.payment_notes || cloudDebt.paymentNotes || undefined,
+          createdByUserId: cloudDebt.created_by_user_id || cloudDebt.createdByUserId,
+          createdByName: cloudDebt.created_by_name || cloudDebt.createdByName,
+          shopId: resolvedShopId,
+          shopName: resolvedShopName,
+          assistantName: cloudDebt.assistant_name || cloudDebt.assistantName || existingDebt?.assistantName || undefined,
+          isStockLoan:
+            rawIsStockLoan !== undefined && rawIsStockLoan !== null
+              ? Boolean(Number(rawIsStockLoan))
+              : Boolean(existingDebt?.isStockLoan || (Array.isArray(parsedItems) && parsedItems.length > 0)),
+          stockDeducted:
+            rawStockDeducted !== undefined && rawStockDeducted !== null
+              ? Boolean(Number(rawStockDeducted))
+              : Boolean(existingDebt?.stockDeducted),
+          items: parsedItems,
+          convertedSaleId: cloudDebt.converted_sale_id || cloudDebt.convertedSaleId || existingDebt?.convertedSaleId || undefined,
+          convertedReceiptNumber:
+            cloudDebt.converted_receipt_number ||
+            cloudDebt.convertedReceiptNumber ||
+            existingDebt?.convertedReceiptNumber ||
+            undefined,
+          convertedSaleDate:
+            cloudDebt.converted_sale_date ||
+            cloudDebt.convertedSaleDate ||
+            existingDebt?.convertedSaleDate ||
+            undefined,
+          createdAt: cloudDebt.created_at || cloudDebt.createdAt,
+          updatedAt: cloudDebt.updated_at || cloudDebt.updatedAt,
         };
 
         if (index === -1) {
@@ -1280,6 +1333,14 @@ export class SyncService {
           : cloudData.settings.assistantPrizeHistory;
       if (rawPrizeHistory !== undefined) {
         mergedSettings.assistantPrizeHistory = sanitizeAssistantPrizeHistory(rawPrizeHistory);
+      }
+
+      const rawPrizeUpdatedAt =
+        cloudData.settings.assistant_prize_updated_at !== undefined
+          ? cloudData.settings.assistant_prize_updated_at
+          : cloudData.settings.assistantPrizeUpdatedAt;
+      if (typeof rawPrizeUpdatedAt === 'string' && rawPrizeUpdatedAt.trim()) {
+        mergedSettings.assistantPrizeUpdatedAt = rawPrizeUpdatedAt.trim();
       }
 
       db.saveSettings(mergedSettings);

@@ -1453,7 +1453,8 @@ async function createSale(db: any, sale: any) {
     .first();
 
   const items = sale.items || [];
-  if (!existingSale) {
+  const skipStockDeduction = Boolean(sale.skipStockDeduction || sale.fromStockLoan);
+  if (!existingSale && !skipStockDeduction) {
     await validateSaleItemsStockAvailability(db, sale.shopName, items);
   }
 
@@ -1565,8 +1566,8 @@ async function createSale(db: any, sale: any) {
       )
       .run();
 
-    // Only deduct stock & record movement once per sale (prevents retry double-deduction)
-    if (!existingSale && item.productId && Number(item.quantity || 0) > 0) {
+    // Only deduct stock & record movement once per sale (skip if stock was already deducted via stock loan)
+    if (!existingSale && !skipStockDeduction && item.productId && Number(item.quantity || 0) > 0) {
       let prevQty: number;
       if (runningStock.has(item.productId)) {
         prevQty = runningStock.get(item.productId)!;
@@ -3130,6 +3131,7 @@ let hasSettingsAssistantFaidaPrizeCol = false;
 let hasSettingsAssistantUnitTargetCol = false;
 let hasSettingsAssistantUnitPrizeCol = false;
 let hasSettingsAssistantPrizeHistoryCol = false;
+let hasSettingsAssistantPrizeUpdatedAtCol = false;
 
 async function ensureSettingsFeatureColumns(db: any): Promise<{
   hasAssistant: boolean;
@@ -3140,6 +3142,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
   hasAssistantUnitTarget: boolean;
   hasAssistantUnitPrize: boolean;
   hasAssistantPrizeHistory: boolean;
+  hasAssistantPrizeUpdatedAt: boolean;
 }> {
   if (
     settingsFeatureColsChecked &&
@@ -3150,7 +3153,8 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     hasSettingsAssistantFaidaPrizeCol &&
     hasSettingsAssistantUnitTargetCol &&
     hasSettingsAssistantUnitPrizeCol &&
-    hasSettingsAssistantPrizeHistoryCol
+    hasSettingsAssistantPrizeHistoryCol &&
+    hasSettingsAssistantPrizeUpdatedAtCol
   ) {
     return {
       hasAssistant: hasSettingsAssistantCol,
@@ -3161,6 +3165,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
       hasAssistantUnitTarget: hasSettingsAssistantUnitTargetCol,
       hasAssistantUnitPrize: hasSettingsAssistantUnitPrizeCol,
       hasAssistantPrizeHistory: hasSettingsAssistantPrizeHistoryCol,
+      hasAssistantPrizeUpdatedAt: hasSettingsAssistantPrizeUpdatedAtCol,
     };
   }
 
@@ -3180,6 +3185,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
       hasAssistantUnitTarget: hasSettingsAssistantUnitTargetCol,
       hasAssistantUnitPrize: hasSettingsAssistantUnitPrizeCol,
       hasAssistantPrizeHistory: hasSettingsAssistantPrizeHistoryCol,
+      hasAssistantPrizeUpdatedAt: hasSettingsAssistantPrizeUpdatedAtCol,
     };
   }
 
@@ -3214,7 +3220,11 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     ],
     [
       'assistant_prize_history',
-      "ALTER TABLE settings ADD COLUMN assistant_prize_history TEXT NOT NULL DEFAULT '{}'",
+      "ALTER TABLE settings ADD COLUMN assistant_prize_history TEXT NOT NULL DEFAULT '[]'",
+    ],
+    [
+      'assistant_prize_updated_at',
+      'ALTER TABLE settings ADD COLUMN assistant_prize_updated_at TEXT',
     ],
   ];
 
@@ -3250,6 +3260,7 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
   hasSettingsAssistantUnitTargetCol = cols.has('assistant_unit_target');
   hasSettingsAssistantUnitPrizeCol = cols.has('assistant_unit_prize');
   hasSettingsAssistantPrizeHistoryCol = cols.has('assistant_prize_history');
+  hasSettingsAssistantPrizeUpdatedAtCol = cols.has('assistant_prize_updated_at');
   settingsFeatureColsChecked =
     hasSettingsAssistantCol &&
     hasSettingsCustomerDetailsCol &&
@@ -3258,7 +3269,8 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     hasSettingsAssistantFaidaPrizeCol &&
     hasSettingsAssistantUnitTargetCol &&
     hasSettingsAssistantUnitPrizeCol &&
-    hasSettingsAssistantPrizeHistoryCol;
+    hasSettingsAssistantPrizeHistoryCol &&
+    hasSettingsAssistantPrizeUpdatedAtCol;
 
   return {
     hasAssistant: hasSettingsAssistantCol,
@@ -3269,69 +3281,95 @@ async function ensureSettingsFeatureColumns(db: any): Promise<{
     hasAssistantUnitTarget: hasSettingsAssistantUnitTargetCol,
     hasAssistantUnitPrize: hasSettingsAssistantUnitPrizeCol,
     hasAssistantPrizeHistory: hasSettingsAssistantPrizeHistoryCol,
+    hasAssistantPrizeUpdatedAt: hasSettingsAssistantPrizeUpdatedAtCol,
   };
 }
 
 const PUSH_PRIZE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function sanitizePushPrizeHistory(
-  input: unknown,
-  keepEmptyEntries: boolean = false
-): Record<
-  string,
-  {
-    faidaTarget: number;
-    faidaPrize: number;
-    unitTarget: number;
-    unitPrize: number;
-    updatedAt?: string;
-  }
-> {
-  const clean: Record<
-    string,
-    {
-      faidaTarget: number;
-      faidaPrize: number;
-      unitTarget: number;
-      unitPrize: number;
-      updatedAt?: string;
-    }
-  > = {};
-  if (!input) return clean;
+interface PushPrizeHistoryEntry {
+  effectiveDate: string;
+  faidaTarget: number;
+  faidaPrize: number;
+  unitTarget: number;
+  unitPrize: number;
+  updatedAt?: string;
+}
+
+function sanitizePushPrizeHistory(input: unknown): PushPrizeHistoryEntry[] {
+  if (!input) return [];
   let obj: any = input;
   if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
     try {
-      obj = JSON.parse(input);
+      obj = JSON.parse(trimmed);
     } catch {
-      return clean;
+      return [];
     }
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return clean;
+  if (!obj || typeof obj !== 'object') return [];
 
-  let count = 0;
-  for (const [k, rawVal] of Object.entries(obj)) {
-    if (count >= 1000) break;
-    const dateKey = String(k || '').trim();
-    if (!PUSH_PRIZE_DATE_RE.test(dateKey)) continue;
-    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+  const byDate = new Map<string, PushPrizeHistoryEntry>();
+
+  const putEntry = (rawDate: string, rawVal: any) => {
+    const dateKey = String(rawDate || '').trim().slice(0, 10);
+    if (!PUSH_PRIZE_DATE_RE.test(dateKey)) return;
+    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) return;
     const v: any = rawVal;
     const faidaTarget = Math.max(0, Number(v.faidaTarget ?? v.faida_target) || 0);
     const faidaPrize = Math.max(0, Number(v.faidaPrize ?? v.faida_prize) || 0);
     const unitTarget = Math.max(0, Number(v.unitTarget ?? v.unit_target) || 0);
     const unitPrize = Math.max(0, Number(v.unitPrize ?? v.unit_prize) || 0);
-    if (!keepEmptyEntries && faidaTarget <= 0 && unitTarget <= 0) continue;
-    clean[dateKey] = {
+    const rawUpdated = v.updatedAt ?? v.updated_at;
+    const entry: PushPrizeHistoryEntry = {
+      effectiveDate: dateKey,
       faidaTarget: Number(faidaTarget.toFixed(2)),
       faidaPrize: Number(faidaPrize.toFixed(2)),
       unitTarget: Number(unitTarget.toFixed(2)),
       unitPrize: Number(unitPrize.toFixed(2)),
-      ...(typeof v.updatedAt === 'string' && v.updatedAt.trim()
-        ? { updatedAt: v.updatedAt.trim() }
+      ...(typeof rawUpdated === 'string' && rawUpdated.trim()
+        ? { updatedAt: rawUpdated.trim() }
         : {}),
     };
-    count += 1;
+    const existing = byDate.get(dateKey);
+    if (!existing || !existing.updatedAt || !entry.updatedAt || entry.updatedAt >= existing.updatedAt) {
+      byDate.set(dateKey, entry);
+    }
+  };
+
+  if (Array.isArray(obj)) {
+    let count = 0;
+    for (const item of obj) {
+      if (count >= 1000) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      putEntry(String(item.effectiveDate ?? item.effective_date ?? item.date ?? ''), item);
+      count += 1;
+    }
+  } else {
+    let count = 0;
+    for (const [k, rawVal] of Object.entries(obj)) {
+      if (count >= 1000) break;
+      putEntry(k, rawVal);
+      count += 1;
+    }
   }
-  return clean;
+
+  return Array.from(byDate.values()).sort((a, b) =>
+    a.effectiveDate.localeCompare(b.effectiveDate)
+  );
+}
+
+function mergePushPrizeHistory(
+  base: PushPrizeHistoryEntry[],
+  incoming: PushPrizeHistoryEntry[]
+): PushPrizeHistoryEntry[] {
+  const byDate = new Map<string, PushPrizeHistoryEntry>();
+  for (const e of base) byDate.set(e.effectiveDate, e);
+  for (const e of incoming) byDate.set(e.effectiveDate, e);
+  return Array.from(byDate.values()).sort((a, b) =>
+    a.effectiveDate.localeCompare(b.effectiveDate)
+  );
 }
 
 function sanitizeSettingsShopMap(input: unknown): Record<string, boolean> {
@@ -3372,6 +3410,7 @@ async function updateSettings(db: any, settings: any) {
     hasAssistantUnitTarget,
     hasAssistantUnitPrize,
     hasAssistantPrizeHistory,
+    hasAssistantPrizeUpdatedAt,
   } = await ensureSettingsFeatureColumns(db);
   let existingRow = await db.prepare("SELECT * FROM settings WHERE id = 'global'").first();
   const now = new Date().toISOString();
@@ -3515,40 +3554,27 @@ async function updateSettings(db: any, settings: any) {
     setClauses.push('assistant_unit_prize = ?');
     params.push(val);
   }
+  let prizeUpdated = false;
   if (hasAssistantPrizeHistory) {
-    const existingHistory = sanitizePushPrizeHistory(
-      existingRow?.assistant_prize_history,
-      false
-    );
+    const existingHistory = sanitizePushPrizeHistory(existingRow?.assistant_prize_history);
     const hasHistoryPatch = settings.assistantPrizeHistoryPatch !== undefined;
     const hasFullHistory =
       settings.assistantPrizeHistory !== undefined ||
       settings.assistant_prize_history !== undefined;
-    let mergedHistory = { ...existingHistory };
+    let mergedHistory = [...existingHistory];
 
     if (hasHistoryPatch) {
-      const patchMap = sanitizePushPrizeHistory(settings.assistantPrizeHistoryPatch, true);
-      for (const [dateKey, entry] of Object.entries(patchMap)) {
-        if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
-          delete mergedHistory[dateKey];
-        } else {
-          mergedHistory[dateKey] = entry;
-        }
-      }
+      const patchEntries = sanitizePushPrizeHistory(settings.assistantPrizeHistoryPatch);
+      mergedHistory = mergePushPrizeHistory(mergedHistory, patchEntries);
+      prizeUpdated = true;
     } else if (hasFullHistory) {
       const incoming = sanitizePushPrizeHistory(
         settings.assistantPrizeHistory !== undefined
           ? settings.assistantPrizeHistory
-          : settings.assistant_prize_history,
-        true
+          : settings.assistant_prize_history
       );
-      for (const [dateKey, entry] of Object.entries(incoming)) {
-        if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
-          delete mergedHistory[dateKey];
-        } else {
-          mergedHistory[dateKey] = entry;
-        }
-      }
+      mergedHistory = mergePushPrizeHistory(mergedHistory, incoming);
+      prizeUpdated = true;
     } else {
       const nextFT =
         settings.assistantFaidaTarget !== undefined || settings.assistant_faida_target !== undefined
@@ -3574,22 +3600,35 @@ async function updateSettings(db: any, settings: any) {
 
       if (nextFT !== prevFT || nextFP !== prevFP || nextUT !== prevUT || nextUP !== prevUP) {
         const todayKey = now.slice(0, 10);
-        if (nextFT <= 0 && nextUT <= 0) {
-          delete mergedHistory[todayKey];
-        } else {
-          mergedHistory[todayKey] = {
+        mergedHistory = mergePushPrizeHistory(mergedHistory, [
+          {
+            effectiveDate: todayKey,
             faidaTarget: Number(nextFT.toFixed(2)),
             faidaPrize: Number(nextFP.toFixed(2)),
             unitTarget: Number(nextUT.toFixed(2)),
             unitPrize: Number(nextUP.toFixed(2)),
             updatedAt: now,
-          };
-        }
+          },
+        ]);
+        prizeUpdated = true;
       }
     }
 
     setClauses.push('assistant_prize_history = ?');
     params.push(JSON.stringify(mergedHistory));
+  }
+
+  if (hasAssistantPrizeUpdatedAt) {
+    const incomingUpdatedAt =
+      settings.assistantPrizeUpdatedAt ?? settings.assistant_prize_updated_at;
+    const nextUpdatedAt =
+      typeof incomingUpdatedAt === 'string' && incomingUpdatedAt.trim()
+        ? incomingUpdatedAt.trim()
+        : prizeUpdated
+          ? now
+          : existingRow?.assistant_prize_updated_at || null;
+    setClauses.push('assistant_prize_updated_at = ?');
+    params.push(nextUpdatedAt);
   }
 
   await db
@@ -3767,49 +3806,155 @@ async function syncDebtPaymentsRows(db: any, debt: any) {
   }
 }
 
+let debtStockLoanColsChecked = false;
+let hasDebtStockLoanCols = false;
+
+async function ensureDebtStockLoanColumns(db: any): Promise<boolean> {
+  if (debtStockLoanColsChecked) return hasDebtStockLoanCols;
+  debtStockLoanColsChecked = true;
+  try {
+    const info = await db.prepare('PRAGMA table_info(debts)').all();
+    const cols = new Set(
+      (info?.results || []).map((c: any) => String(c.name || '').toLowerCase())
+    );
+    const additions: Array<[string, string]> = [
+      ['shop_name', 'TEXT'],
+      ['assistant_name', 'TEXT'],
+      ['is_stock_loan', 'INTEGER DEFAULT 0'],
+      ['stock_deducted', 'INTEGER DEFAULT 0'],
+      ['items_json', 'TEXT'],
+      ['converted_sale_id', 'TEXT'],
+      ['converted_receipt_number', 'TEXT'],
+      ['converted_sale_date', 'TEXT'],
+      ['paid_at', 'TEXT'],
+      ['paid_by_user_id', 'TEXT'],
+      ['paid_by_name', 'TEXT'],
+      ['payment_notes', 'TEXT'],
+    ];
+    for (const [col, colType] of additions) {
+      if (!cols.has(col)) {
+        await db.prepare(`ALTER TABLE debts ADD COLUMN ${col} ${colType}`).run();
+      }
+    }
+    hasDebtStockLoanCols = true;
+  } catch {
+    hasDebtStockLoanCols = false;
+  }
+  return hasDebtStockLoanCols;
+}
+
 async function createDebt(db: any, debt: any) {
   const remaining =
     debt.remainingAmount !== undefined && debt.remainingAmount !== null
       ? debt.remainingAmount
       : Math.max(0, (debt.amount || 0) - (debt.paidAmount || 0));
 
-  await db
-    .prepare(
-      `
-    INSERT INTO debts (
-      id, type, debtor_name, product_description, amount, paid_amount,
-      remaining_amount, due_date, contact, notes, status,
-      created_by_user_id, created_by_name, shop_id, created_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      type = excluded.type, debtor_name = excluded.debtor_name,
-      product_description = excluded.product_description, amount = excluded.amount,
-      paid_amount = excluded.paid_amount, remaining_amount = excluded.remaining_amount,
-      due_date = excluded.due_date, contact = excluded.contact,
-      notes = excluded.notes, status = excluded.status,
-      updated_at = excluded.updated_at
-  `
-    )
-    .bind(
-      debt.id,
-      debt.type,
-      debt.debtorName,
-      debt.productDescription || null,
-      debt.amount || 0,
-      debt.paidAmount || 0,
-      remaining,
-      debt.dueDate || null,
-      debt.contact || null,
-      debt.notes || null,
-      debt.status || 'PENDING',
-      debt.createdByUserId,
-      debt.createdByName,
-      debt.shopId || null,
-      debt.createdAt || new Date().toISOString(),
-      debt.updatedAt || new Date().toISOString()
-    )
-    .run();
+  const hasExtendedCols = await ensureDebtStockLoanColumns(db);
+  const itemsJson = Array.isArray(debt.items) && debt.items.length > 0
+    ? JSON.stringify(debt.items)
+    : null;
+
+  if (hasExtendedCols) {
+    await db
+      .prepare(
+        `
+      INSERT INTO debts (
+        id, type, debtor_name, product_description, amount, paid_amount,
+        remaining_amount, due_date, contact, notes, status,
+        paid_at, paid_by_user_id, paid_by_name, payment_notes,
+        created_by_user_id, created_by_name, shop_id, shop_name, assistant_name,
+        is_stock_loan, stock_deducted, items_json,
+        converted_sale_id, converted_receipt_number, converted_sale_date,
+        created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        type = excluded.type, debtor_name = excluded.debtor_name,
+        product_description = excluded.product_description, amount = excluded.amount,
+        paid_amount = excluded.paid_amount, remaining_amount = excluded.remaining_amount,
+        due_date = excluded.due_date, contact = excluded.contact,
+        notes = excluded.notes, status = excluded.status,
+        paid_at = excluded.paid_at, paid_by_user_id = excluded.paid_by_user_id,
+        paid_by_name = excluded.paid_by_name, payment_notes = excluded.payment_notes,
+        shop_id = excluded.shop_id, shop_name = excluded.shop_name,
+        assistant_name = excluded.assistant_name, is_stock_loan = excluded.is_stock_loan,
+        stock_deducted = excluded.stock_deducted, items_json = excluded.items_json,
+        converted_sale_id = excluded.converted_sale_id,
+        converted_receipt_number = excluded.converted_receipt_number,
+        converted_sale_date = excluded.converted_sale_date,
+        updated_at = excluded.updated_at
+    `
+      )
+      .bind(
+        debt.id,
+        debt.type,
+        debt.debtorName,
+        debt.productDescription || null,
+        debt.amount || 0,
+        debt.paidAmount || 0,
+        remaining,
+        debt.dueDate || null,
+        debt.contact || null,
+        debt.notes || null,
+        debt.status || 'PENDING',
+        debt.paidAt || null,
+        debt.paidByUserId || null,
+        debt.paidByName || null,
+        debt.paymentNotes || null,
+        debt.createdByUserId,
+        debt.createdByName,
+        debt.shopId || null,
+        debt.shopName || null,
+        debt.assistantName || null,
+        debt.isStockLoan ? 1 : 0,
+        debt.stockDeducted ? 1 : 0,
+        itemsJson,
+        debt.convertedSaleId || null,
+        debt.convertedReceiptNumber || null,
+        debt.convertedSaleDate || null,
+        debt.createdAt || new Date().toISOString(),
+        debt.updatedAt || new Date().toISOString()
+      )
+      .run();
+  } else {
+    await db
+      .prepare(
+        `
+      INSERT INTO debts (
+        id, type, debtor_name, product_description, amount, paid_amount,
+        remaining_amount, due_date, contact, notes, status,
+        created_by_user_id, created_by_name, shop_id, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        type = excluded.type, debtor_name = excluded.debtor_name,
+        product_description = excluded.product_description, amount = excluded.amount,
+        paid_amount = excluded.paid_amount, remaining_amount = excluded.remaining_amount,
+        due_date = excluded.due_date, contact = excluded.contact,
+        notes = excluded.notes, status = excluded.status,
+        updated_at = excluded.updated_at
+    `
+      )
+      .bind(
+        debt.id,
+        debt.type,
+        debt.debtorName,
+        debt.productDescription || null,
+        debt.amount || 0,
+        debt.paidAmount || 0,
+        remaining,
+        debt.dueDate || null,
+        debt.contact || null,
+        debt.notes || null,
+        debt.status || 'PENDING',
+        debt.createdByUserId,
+        debt.createdByName,
+        debt.shopId || null,
+        debt.createdAt || new Date().toISOString(),
+        debt.updatedAt || new Date().toISOString()
+      )
+      .run();
+  }
 
   await syncDebtPaymentsRows(db, debt);
 }
@@ -3820,31 +3965,82 @@ async function updateDebt(db: any, debt: any) {
       ? debt.remainingAmount
       : Math.max(0, (debt.amount || 0) - (debt.paidAmount || 0));
 
-  await db
-    .prepare(
-      `
-    UPDATE debts SET
-      type = ?, debtor_name = ?, product_description = ?, amount = ?,
-      paid_amount = ?, remaining_amount = ?, due_date = ?, contact = ?,
-      notes = ?, status = ?, updated_at = ?
-    WHERE id = ?
-  `
-    )
-    .bind(
-      debt.type,
-      debt.debtorName,
-      debt.productDescription || null,
-      debt.amount || 0,
-      debt.paidAmount || 0,
-      remaining,
-      debt.dueDate || null,
-      debt.contact || null,
-      debt.notes || null,
-      debt.status || 'PENDING',
-      new Date().toISOString(),
-      debt.id
-    )
-    .run();
+  const hasExtendedCols = await ensureDebtStockLoanColumns(db);
+  const itemsJson = Array.isArray(debt.items) && debt.items.length > 0
+    ? JSON.stringify(debt.items)
+    : null;
+
+  if (hasExtendedCols) {
+    await db
+      .prepare(
+        `
+      UPDATE debts SET
+        type = ?, debtor_name = ?, product_description = ?, amount = ?,
+        paid_amount = ?, remaining_amount = ?, due_date = ?, contact = ?,
+        notes = ?, status = ?,
+        paid_at = ?, paid_by_user_id = ?, paid_by_name = ?, payment_notes = ?,
+        shop_id = ?, shop_name = ?, assistant_name = ?,
+        is_stock_loan = ?, stock_deducted = ?, items_json = ?,
+        converted_sale_id = ?, converted_receipt_number = ?, converted_sale_date = ?,
+        updated_at = ?
+      WHERE id = ?
+    `
+      )
+      .bind(
+        debt.type,
+        debt.debtorName,
+        debt.productDescription || null,
+        debt.amount || 0,
+        debt.paidAmount || 0,
+        remaining,
+        debt.dueDate || null,
+        debt.contact || null,
+        debt.notes || null,
+        debt.status || 'PENDING',
+        debt.paidAt || null,
+        debt.paidByUserId || null,
+        debt.paidByName || null,
+        debt.paymentNotes || null,
+        debt.shopId || null,
+        debt.shopName || null,
+        debt.assistantName || null,
+        debt.isStockLoan ? 1 : 0,
+        debt.stockDeducted ? 1 : 0,
+        itemsJson,
+        debt.convertedSaleId || null,
+        debt.convertedReceiptNumber || null,
+        debt.convertedSaleDate || null,
+        new Date().toISOString(),
+        debt.id
+      )
+      .run();
+  } else {
+    await db
+      .prepare(
+        `
+      UPDATE debts SET
+        type = ?, debtor_name = ?, product_description = ?, amount = ?,
+        paid_amount = ?, remaining_amount = ?, due_date = ?, contact = ?,
+        notes = ?, status = ?, updated_at = ?
+      WHERE id = ?
+    `
+      )
+      .bind(
+        debt.type,
+        debt.debtorName,
+        debt.productDescription || null,
+        debt.amount || 0,
+        debt.paidAmount || 0,
+        remaining,
+        debt.dueDate || null,
+        debt.contact || null,
+        debt.notes || null,
+        debt.status || 'PENDING',
+        new Date().toISOString(),
+        debt.id
+      )
+      .run();
+  }
 
   await syncDebtPaymentsRows(db, debt);
 }

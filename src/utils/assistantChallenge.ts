@@ -1,5 +1,7 @@
-import { AssistantPrizeDayConfig, BusinessSettings } from '../types';
-import { getLocalYMD, getSaleAccountingDate } from './saleDate';
+import { AssistantPrizeHistoryEntry, BusinessSettings } from '../types';
+import { extractSaleDateYMD, getLocalYMD, getSaleAccountingDate } from './saleDate';
+
+export type { AssistantPrizeHistoryEntry };
 
 export interface AssistantTargets {
   faidaTarget: number;
@@ -11,8 +13,12 @@ export interface AssistantTargets {
 export interface TargetProgress {
   hasTarget: boolean;
   pct: number;
+  cyclePct: number;
   barWidth: number;
   remaining: number;
+  remainingToNext: number;
+  milestonesHit: number;
+  earnedPrize: number;
   won: boolean;
 }
 
@@ -20,6 +26,8 @@ export interface AssistantDailyWinEntry {
   date: string;
   wonFaida: boolean;
   wonUnits: boolean;
+  faidaMilestones: number;
+  unitMilestones: number;
   faidaPrize: number;
   unitPrize: number;
   totalPrize: number;
@@ -105,67 +113,161 @@ function getLegacyScalarTargets(settings?: Partial<BusinessSettings> | null): As
   };
 }
 
+function hasAnyScalarTargetField(settings?: Partial<BusinessSettings> | null): boolean {
+  const s: any = settings || {};
+  return (
+    s.assistantFaidaTarget !== undefined ||
+    s.assistant_faida_target !== undefined ||
+    s.assistantFaidaPrize !== undefined ||
+    s.assistant_faida_prize !== undefined ||
+    s.assistantUnitTarget !== undefined ||
+    s.assistant_unit_target !== undefined ||
+    s.assistantUnitPrize !== undefined ||
+    s.assistant_unit_prize !== undefined
+  );
+}
+
+function getAssistantPrizeUpdatedAt(settings?: Partial<BusinessSettings> | null): string | undefined {
+  const s: any = settings || {};
+  const raw =
+    s.assistantPrizeUpdatedAt !== undefined
+      ? s.assistantPrizeUpdatedAt
+      : s.assistant_prize_updated_at;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  return undefined;
+}
+
+function normalizeHistoryDate(rawDate: unknown): string | null {
+  if (typeof rawDate !== 'string') return null;
+  const trimmed = rawDate.trim();
+  if (YMD_RE.test(trimmed)) return trimmed;
+  const extracted = extractSaleDateYMD(trimmed);
+  return extracted && YMD_RE.test(extracted) ? extracted : null;
+}
+
+/**
+ * Parses assistant prize history from either:
+ *  - Canonical array format (computer app & live Cloudflare D1):
+ *    [{ effectiveDate: "YYYY-MM-DD", faidaTarget, faidaPrize, unitTarget, unitPrize, updatedAt }]
+ *  - Legacy keyed-object format:
+ *    { "YYYY-MM-DD": { faidaTarget, faidaPrize, unitTarget, unitPrize, updatedAt } }
+ * Preserves zero-entries so clearing targets on a date explicitly disables prizes from that date onward.
+ * Returns entries deduplicated by effectiveDate and sorted ascending.
+ */
 export function sanitizeAssistantPrizeHistory(
-  input: unknown,
-  options?: { keepEmptyEntries?: boolean }
-): Record<string, AssistantPrizeDayConfig> {
-  const clean: Record<string, AssistantPrizeDayConfig> = {};
-  if (!input) return clean;
+  input: unknown
+): AssistantPrizeHistoryEntry[] {
+  if (!input) return [];
 
-  let obj: any = input;
+  let parsed: any = input;
   if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
     try {
-      obj = JSON.parse(input);
+      parsed = JSON.parse(trimmed);
     } catch {
-      return clean;
+      return [];
     }
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return clean;
 
-  let count = 0;
-  for (const [rawKey, rawVal] of Object.entries(obj)) {
-    if (count >= 1000) break;
-    const dateKey = String(rawKey || '').trim();
-    if (!YMD_RE.test(dateKey)) continue;
-    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+  if (!parsed || typeof parsed !== 'object') return [];
 
-    const v: any = rawVal;
-    const faidaTarget = toSafeNonNegative(
-      v.faidaTarget !== undefined ? v.faidaTarget : v.faida_target
-    );
-    const faidaPrize = toSafeNonNegative(
-      v.faidaPrize !== undefined ? v.faidaPrize : v.faida_prize
-    );
-    const unitTarget = toSafeNonNegative(
-      v.unitTarget !== undefined ? v.unitTarget : v.unit_target
-    );
-    const unitPrize = toSafeNonNegative(
-      v.unitPrize !== undefined ? v.unitPrize : v.unit_prize
-    );
+  const byDate = new Map<string, AssistantPrizeHistoryEntry>();
 
-    if (!options?.keepEmptyEntries && faidaTarget <= 0 && unitTarget <= 0) {
-      continue;
-    }
+  const putEntry = (dateKey: string, v: any) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return;
+    const effectiveDate = normalizeHistoryDate(dateKey);
+    if (!effectiveDate) return;
 
-    const entry: AssistantPrizeDayConfig = {
-      faidaTarget,
-      faidaPrize,
-      unitTarget,
-      unitPrize,
+    const entry: AssistantPrizeHistoryEntry = {
+      effectiveDate,
+      faidaTarget: toSafeNonNegative(
+        v.faidaTarget !== undefined ? v.faidaTarget : v.faida_target
+      ),
+      faidaPrize: toSafeNonNegative(
+        v.faidaPrize !== undefined ? v.faidaPrize : v.faida_prize
+      ),
+      unitTarget: toSafeNonNegative(
+        v.unitTarget !== undefined ? v.unitTarget : v.unit_target
+      ),
+      unitPrize: toSafeNonNegative(
+        v.unitPrize !== undefined ? v.unitPrize : v.unit_prize
+      ),
     };
-    if (typeof v.updatedAt === 'string' && v.updatedAt.trim()) {
-      entry.updatedAt = v.updatedAt.trim();
+
+    const rawUpdated = v.updatedAt !== undefined ? v.updatedAt : v.updated_at;
+    if (typeof rawUpdated === 'string' && rawUpdated.trim()) {
+      entry.updatedAt = rawUpdated.trim();
     }
-    clean[dateKey] = entry;
-    count += 1;
+
+    const existing = byDate.get(effectiveDate);
+    if (!existing) {
+      byDate.set(effectiveDate, entry);
+      return;
+    }
+
+    // If duplicate date exists, keep the one with newer updatedAt (or latest in sequence)
+    if (existing.updatedAt && entry.updatedAt) {
+      if (entry.updatedAt >= existing.updatedAt) {
+        byDate.set(effectiveDate, entry);
+      }
+    } else {
+      byDate.set(effectiveDate, entry);
+    }
+  };
+
+  if (Array.isArray(parsed)) {
+    let count = 0;
+    for (const item of parsed) {
+      if (count >= 1000) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rawDate =
+        item.effectiveDate ?? item.effective_date ?? item.date ?? item.day;
+      putEntry(String(rawDate || ''), item);
+      count += 1;
+    }
+  } else {
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(parsed)) {
+      if (count >= 1000) break;
+      putEntry(rawKey, rawVal);
+      count += 1;
+    }
   }
 
-  return clean;
+  return Array.from(byDate.values()).sort((a, b) =>
+    a.effectiveDate.localeCompare(b.effectiveDate)
+  );
+}
+
+/**
+ * Upserts an effectiveDate rule into a canonical sorted prize history array.
+ */
+export function upsertAssistantPrizeHistory(
+  existing: unknown,
+  entry: AssistantPrizeHistoryEntry
+): AssistantPrizeHistoryEntry[] {
+  const base = sanitizeAssistantPrizeHistory(existing);
+  const normalizedDate = normalizeHistoryDate(entry.effectiveDate);
+  if (!normalizedDate) return base;
+
+  const cleanEntry: AssistantPrizeHistoryEntry = {
+    effectiveDate: normalizedDate,
+    faidaTarget: toSafeNonNegative(entry.faidaTarget),
+    faidaPrize: toSafeNonNegative(entry.faidaPrize),
+    unitTarget: toSafeNonNegative(entry.unitTarget),
+    unitPrize: toSafeNonNegative(entry.unitPrize),
+    ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+  };
+
+  const filtered = base.filter(item => item.effectiveDate !== normalizedDate);
+  filtered.push(cleanEntry);
+  return filtered.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
 }
 
 export function getAssistantPrizeHistory(
   settings?: Partial<BusinessSettings> | null
-): Record<string, AssistantPrizeDayConfig> {
+): AssistantPrizeHistoryEntry[] {
   const s: any = settings || {};
   const raw =
     s.assistantPrizeHistory !== undefined
@@ -175,37 +277,70 @@ export function getAssistantPrizeHistory(
 }
 
 /**
- * Returns the prize rule attached strictly to a specific calendar day (YYYY-MM-DD).
- * - If assistantPrizeHistory has an entry for dayYMD, returns that exact day's targets & prizes.
- * - If assistantPrizeHistory has NO entries at all (legacy settings before history was recorded)
- *   AND dayYMD === todayYMD, falls back to the scalar settings for today only (never past days).
- * - For any date with no prize set, returns all zeros so no prize is ever calculated on that day.
+ * Returns the prize rule active on a specific calendar day (YYYY-MM-DD),
+ * matching the computer app's effectiveDate timeline:
+ * - If assistantPrizeHistory has entries, uses the latest entry with effectiveDate <= dayYMD.
+ * - Days BEFORE the earliest effectiveDate always return zeros (no retroactive prizes).
+ * - Zero-entries (when admin cleared prizes) explicitly disable prizes from that effectiveDate onward.
+ * - If no history exists yet (legacy DB), falls back to scalar settings only on/after assistantPrizeUpdatedAt
+ *   (or today only if no timestamp exists).
  */
 export function getAssistantPrizeRuleForDay(
   dayYMD: string,
   settings?: Partial<BusinessSettings> | null,
   todayYMD?: string
 ): AssistantTargets {
-  const normalizedDay = dayYMD && YMD_RE.test(dayYMD) ? dayYMD : '';
+  const normalizedDay = normalizeHistoryDate(dayYMD);
   if (!normalizedDay) return { ...EMPTY_TARGETS };
 
-  const history = getAssistantPrizeHistory(settings);
-  const entry = history[normalizedDay];
-  if (entry && (entry.faidaTarget > 0 || entry.unitTarget > 0)) {
+  const effectiveToday =
+    normalizeHistoryDate(todayYMD) || getLocalYMD(new Date());
+
+  let timeline = getAssistantPrizeHistory(settings);
+  const updatedAt = getAssistantPrizeUpdatedAt(settings);
+  const scalar = getLegacyScalarTargets(settings);
+
+  // If scalar settings were updated more recently than the last history entry
+  // (e.g., from an older client that only sent scalar columns), reflect that change from its updated date.
+  if (timeline.length > 0 && updatedAt && hasAnyScalarTargetField(settings)) {
+    const lastEntry = timeline[timeline.length - 1];
+    if (!lastEntry.updatedAt || updatedAt > lastEntry.updatedAt) {
+      const updatedDate = normalizeHistoryDate(updatedAt);
+      if (updatedDate) {
+        timeline = upsertAssistantPrizeHistory(timeline, {
+          effectiveDate: updatedDate,
+          ...scalar,
+          updatedAt,
+        });
+      }
+    }
+  }
+
+  if (timeline.length > 0) {
+    let matched: AssistantPrizeHistoryEntry | null = null;
+    for (const entry of timeline) {
+      if (entry.effectiveDate <= normalizedDay) {
+        matched = entry;
+      } else {
+        break;
+      }
+    }
+    if (!matched) {
+      return { ...EMPTY_TARGETS };
+    }
     return {
-      faidaTarget: entry.faidaTarget,
-      faidaPrize: entry.faidaPrize,
-      unitTarget: entry.unitTarget,
-      unitPrize: entry.unitPrize,
+      faidaTarget: matched.faidaTarget,
+      faidaPrize: matched.faidaPrize,
+      unitTarget: matched.unitTarget,
+      unitPrize: matched.unitPrize,
     };
   }
 
-  const effectiveToday =
-    todayYMD && YMD_RE.test(todayYMD) ? todayYMD : getLocalYMD(new Date());
-  if (Object.keys(history).length === 0 && normalizedDay === effectiveToday) {
-    const legacy = getLegacyScalarTargets(settings);
-    if (legacy.faidaTarget > 0 || legacy.unitTarget > 0) {
-      return legacy;
+  // Legacy fallback when assistantPrizeHistory is completely empty
+  if (scalar.faidaTarget > 0 || scalar.unitTarget > 0) {
+    const fallbackStartDate = (updatedAt && normalizeHistoryDate(updatedAt)) || effectiveToday;
+    if (normalizedDay >= fallbackStartDate) {
+      return scalar;
     }
   }
 
@@ -220,18 +355,35 @@ export function getAssistantTargetsForDate(
   dateYMD?: string
 ): AssistantTargets {
   const today = getLocalYMD(new Date());
-  const targetDate = dateYMD && YMD_RE.test(dateYMD) ? dateYMD : today;
+  const targetDate = normalizeHistoryDate(dateYMD) || today;
   return getAssistantPrizeRuleForDay(targetDate, settings, today);
 }
 
 /**
- * Returns today's configured prize targets (strictly attached to today's local date).
+ * Returns the currently active prize targets (today's active rule, falling back to scalar settings).
  */
 export function getAssistantTargets(
   settings?: Partial<BusinessSettings> | null
 ): AssistantTargets {
   const today = getLocalYMD(new Date());
-  return getAssistantPrizeRuleForDay(today, settings, today);
+  const history = getAssistantPrizeHistory(settings);
+  if (history.length > 0) {
+    const todayRule = getAssistantPrizeRuleForDay(today, settings, today);
+    if (
+      todayRule.faidaTarget > 0 ||
+      todayRule.faidaPrize > 0 ||
+      todayRule.unitTarget > 0 ||
+      todayRule.unitPrize > 0
+    ) {
+      return todayRule;
+    }
+    // If todayRule is all zeros because admin cleared prizes today, respect that
+    const latest = history[history.length - 1];
+    if (latest.effectiveDate <= today) {
+      return todayRule;
+    }
+  }
+  return getLegacyScalarTargets(settings);
 }
 
 /**
@@ -240,17 +392,16 @@ export function getAssistantTargets(
 export function hasAnyConfiguredPrize(
   settings?: Partial<BusinessSettings> | null
 ): boolean {
-  const today = getLocalYMD(new Date());
-  const todayRule = getAssistantPrizeRuleForDay(today, settings, today);
+  const active = getAssistantTargets(settings);
   if (
-    (todayRule.faidaTarget > 0 && todayRule.faidaPrize > 0) ||
-    (todayRule.unitTarget > 0 && todayRule.unitPrize > 0)
+    (active.faidaTarget > 0 && active.faidaPrize > 0) ||
+    (active.unitTarget > 0 && active.unitPrize > 0)
   ) {
     return true;
   }
 
   const history = getAssistantPrizeHistory(settings);
-  return Object.values(history).some(
+  return history.some(
     cfg =>
       (cfg.faidaTarget > 0 && cfg.faidaPrize > 0) ||
       (cfg.unitTarget > 0 && cfg.unitPrize > 0)
@@ -266,15 +417,16 @@ export function getConfiguredPrizeDatesInRange(
   toYMD?: string
 ): string[] {
   const history = getAssistantPrizeHistory(settings);
-  const dates = Object.keys(history).filter(dateYMD => {
-    const cfg = history[dateYMD];
-    if (!cfg || (cfg.faidaTarget <= 0 && cfg.unitTarget <= 0)) return false;
-    if (fromYMD && YMD_RE.test(fromYMD) && dateYMD < fromYMD) return false;
-    if (toYMD && YMD_RE.test(toYMD) && dateYMD > toYMD) return false;
-    return true;
-  });
+  const dates = history
+    .filter(cfg => {
+      if (cfg.faidaTarget <= 0 && cfg.unitTarget <= 0) return false;
+      if (fromYMD && YMD_RE.test(fromYMD) && cfg.effectiveDate < fromYMD) return false;
+      if (toYMD && YMD_RE.test(toYMD) && cfg.effectiveDate > toYMD) return false;
+      return true;
+    })
+    .map(cfg => cfg.effectiveDate);
 
-  if (Object.keys(history).length === 0) {
+  if (history.length === 0) {
     const today = getLocalYMD(new Date());
     const legacy = getLegacyScalarTargets(settings);
     const inRange =
@@ -288,29 +440,60 @@ export function getConfiguredPrizeDatesInRange(
   return dates.sort((a, b) => b.localeCompare(a));
 }
 
+/**
+ * Computes repeatable milestone progress toward a target and optional prize per milestone.
+ * Every full target reached adds another milestone (e.g., 2× target = 2× prize).
+ */
 export function computeTargetProgress(
   currentValue: number,
-  target: number
+  target: number,
+  prizePerMilestone: number = 0
 ): TargetProgress {
   const safeTarget = toSafeNonNegative(target);
+  const safePrize = toSafeNonNegative(prizePerMilestone);
   if (safeTarget <= 0) {
     return {
       hasTarget: false,
       pct: 0,
+      cyclePct: 0,
       barWidth: 0,
       remaining: 0,
+      remainingToNext: 0,
+      milestonesHit: 0,
+      earnedPrize: 0,
       won: false,
     };
   }
 
   const safeCurrent = Math.max(0, Number(currentValue) || 0);
-  const won = safeCurrent >= safeTarget;
+  const milestonesHit = Math.floor((safeCurrent + 1e-9) / safeTarget);
+  const won = milestonesHit > 0;
+  const earnedPrize = Number((milestonesHit * safePrize).toFixed(2));
+
+  const cycleRemainderRaw = safeCurrent - milestonesHit * safeTarget;
+  const cycleRemainder =
+    cycleRemainderRaw <= 1e-6 ? 0 : Number(cycleRemainderRaw.toFixed(2));
+  const cyclePct =
+    cycleRemainder <= 0
+      ? 0
+      : Math.min(99, Math.max(0, Math.floor(((cycleRemainder + 1e-9) / safeTarget) * 100)));
+
+  const remainingToNext =
+    cycleRemainder <= 0
+      ? safeTarget
+      : Number(Math.max(0, safeTarget - cycleRemainder).toFixed(2));
+
   if (won) {
+    const pct = Math.max(100, Math.floor(((safeCurrent + 1e-9) / safeTarget) * 100));
     return {
       hasTarget: true,
-      pct: 100,
+      pct,
+      cyclePct,
       barWidth: 100,
       remaining: 0,
+      remainingToNext,
+      milestonesHit,
+      earnedPrize,
       won: true,
     };
   }
@@ -324,16 +507,22 @@ export function computeTargetProgress(
   return {
     hasTarget: true,
     pct,
+    cyclePct: pct,
     barWidth,
     remaining,
+    remainingToNext: remaining,
+    milestonesHit: 0,
+    earnedPrize: 0,
     won: false,
   };
 }
 
 /**
  * Evaluates assistant prize wins day-by-day.
- * A prize is ONLY calculated on dates that explicitly have a configured prize rule.
- * Days with no configured prize are completely skipped so weekly/monthly/custom totals and win counts are exact.
+ * - A prize is ONLY calculated on dates that explicitly have a configured prize rule.
+ * - On each prize day, ONLY the #1 ranked assistant in each category wins,
+ *   and every full target milestone reached multiplies the prize.
+ * - Days with no configured prize are completely skipped so weekly/monthly/custom totals and win counts are exact.
  */
 export function evaluateAssistantPrizeWins(
   sales: any[],
@@ -429,21 +618,59 @@ export function evaluateAssistantPrizeWins(
 
   for (const dateYMD of sortedDates) {
     const dayTargets = getAssistantPrizeRuleForDay(dateYMD, settings, todayYMD);
-    const dayMap = byDate.get(dateYMD)!;
+    const dayRecs = Array.from(byDate.get(dateYMD)!.values()).map(r => ({
+      ...r,
+      safeProfit: Number(r.totalProfit.toFixed(2)),
+      safeUnits: Number(r.itemsSold.toFixed(2)),
+      safeSales: Number(r.totalSales.toFixed(2)),
+    }));
 
-    for (const dayRec of dayMap.values()) {
-      const safeProfit = Number(dayRec.totalProfit.toFixed(2));
-      const safeUnits = Number(dayRec.itemsSold.toFixed(2));
-      const safeSales = Number(dayRec.totalSales.toFixed(2));
+    // Only #1 in BINGWA WA FAIDA (Profit -> Sales -> Orders -> Name) wins Faida prize
+    const topFaida = [...dayRecs]
+      .filter(a => a.orders > 0)
+      .sort(
+        (a, b) =>
+          b.safeProfit - a.safeProfit ||
+          b.safeSales - a.safeSales ||
+          b.orders - a.orders ||
+          a.assistantName.localeCompare(b.assistantName)
+      )[0];
 
-      const wonFaida =
-        dayTargets.faidaTarget > 0 &&
-        dayTargets.faidaPrize > 0 &&
-        safeProfit >= dayTargets.faidaTarget;
-      const wonUnits =
-        dayTargets.unitTarget > 0 &&
-        dayTargets.unitPrize > 0 &&
-        safeUnits >= dayTargets.unitTarget;
+    // Only #1 in ALIYEUZA VITU VINGI (Units -> Orders -> Sales -> Profit -> Name) wins Unit prize
+    const topUnits = [...dayRecs]
+      .filter(a => a.safeUnits > 0)
+      .sort(
+        (a, b) =>
+          b.safeUnits - a.safeUnits ||
+          b.orders - a.orders ||
+          b.safeSales - a.safeSales ||
+          b.safeProfit - a.safeProfit ||
+          a.assistantName.localeCompare(b.assistantName)
+      )[0];
+
+    const faidaWinnerKey =
+      topFaida && dayTargets.faidaTarget > 0 && dayTargets.faidaPrize > 0
+        ? topFaida.key
+        : null;
+    const unitWinnerKey =
+      topUnits && dayTargets.unitTarget > 0 && dayTargets.unitPrize > 0
+        ? topUnits.key
+        : null;
+
+    for (const dayRec of dayRecs) {
+      const faidaProg =
+        faidaWinnerKey === dayRec.key
+          ? computeTargetProgress(dayRec.safeProfit, dayTargets.faidaTarget, dayTargets.faidaPrize)
+          : null;
+      const unitProg =
+        unitWinnerKey === dayRec.key
+          ? computeTargetProgress(dayRec.safeUnits, dayTargets.unitTarget, dayTargets.unitPrize)
+          : null;
+
+      const faidaMilestones = faidaProg ? faidaProg.milestonesHit : 0;
+      const unitMilestones = unitProg ? unitProg.milestonesHit : 0;
+      const wonFaida = faidaMilestones > 0;
+      const wonUnits = unitMilestones > 0;
 
       if (!wonFaida && !wonUnits) continue;
 
@@ -469,20 +696,20 @@ export function evaluateAssistantPrizeWins(
       dayRec.sellers.forEach(s => acc.sellers.add(s));
       dayRec.shops.forEach(sh => acc.shops.add(sh));
       acc.orders += dayRec.orders;
-      acc.itemsSold += safeUnits;
-      acc.totalSales += safeSales;
-      acc.totalProfit += safeProfit;
+      acc.itemsSold += dayRec.safeUnits;
+      acc.totalSales += dayRec.safeSales;
+      acc.totalProfit += dayRec.safeProfit;
 
-      const dayFaidaPrize = wonFaida ? dayTargets.faidaPrize : 0;
-      const dayUnitPrize = wonUnits ? dayTargets.unitPrize : 0;
+      const dayFaidaPrize = faidaProg ? faidaProg.earnedPrize : 0;
+      const dayUnitPrize = unitProg ? unitProg.earnedPrize : 0;
       const dayTotalPrize = Number((dayFaidaPrize + dayUnitPrize).toFixed(2));
 
       if (wonFaida) {
-        acc.faidaWinsCount += 1;
+        acc.faidaWinsCount += faidaMilestones;
         acc.faidaPrizeTotal = Number((acc.faidaPrizeTotal + dayFaidaPrize).toFixed(2));
       }
       if (wonUnits) {
-        acc.unitWinsCount += 1;
+        acc.unitWinsCount += unitMilestones;
         acc.unitPrizeTotal = Number((acc.unitPrizeTotal + dayUnitPrize).toFixed(2));
       }
 
@@ -490,15 +717,17 @@ export function evaluateAssistantPrizeWins(
         date: dateYMD,
         wonFaida,
         wonUnits,
+        faidaMilestones,
+        unitMilestones,
         faidaPrize: dayFaidaPrize,
         unitPrize: dayUnitPrize,
         totalPrize: dayTotalPrize,
         faidaTarget: dayTargets.faidaTarget,
         unitTarget: dayTargets.unitTarget,
-        profit: safeProfit,
-        units: safeUnits,
+        profit: dayRec.safeProfit,
+        units: dayRec.safeUnits,
         orders: dayRec.orders,
-        totalSales: safeSales,
+        totalSales: dayRec.safeSales,
       });
     }
   }

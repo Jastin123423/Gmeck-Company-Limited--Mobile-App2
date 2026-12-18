@@ -6,7 +6,8 @@ import { CloudflareApi } from '../services/cloudflareApi';
 import { User, Sale, ToastMessage, Shop } from '../types';
 import { getColorOption } from '../utils/colors';
 import { generateUUID } from '../utils/crypto';
-import { sanitizeAssistantPrizeHistory } from '../utils/assistantChallenge';
+import { sanitizeAssistantPrizeHistory, upsertAssistantPrizeHistory } from '../utils/assistantChallenge';
+import { getLocalYMD } from '../utils/saleDate';
 import { canUserSell, getShopAdminShopIds, hasAdminAccess, isPlatformAdmin, isShopAdmin } from '../utils/permissions';
 
 export type StoresSubTab = 'stores' | 'inventory' | 'transfer' | 'list' | 'transfer_view';
@@ -480,11 +481,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : cloudSettings.assistantPrizeHistory;
     if (rawPrizeHistory !== undefined) {
       const cleanHistory = sanitizeAssistantPrizeHistory(rawPrizeHistory);
+      const localCleanHistory = sanitizeAssistantPrizeHistory(localSettings.assistantPrizeHistory);
       if (
-        JSON.stringify(localSettings.assistantPrizeHistory || {}) !==
-        JSON.stringify(cleanHistory)
+        JSON.stringify(localCleanHistory) !== JSON.stringify(cleanHistory) ||
+        !Array.isArray(localSettings.assistantPrizeHistory)
       ) {
         merged.assistantPrizeHistory = cleanHistory;
+        changed = true;
+      }
+    }
+
+    const rawPrizeUpdatedAt =
+      cloudSettings.assistant_prize_updated_at !== undefined
+        ? cloudSettings.assistant_prize_updated_at
+        : cloudSettings.assistantPrizeUpdatedAt;
+    if (typeof rawPrizeUpdatedAt === 'string' && rawPrizeUpdatedAt.trim()) {
+      const trimmedUpdatedAt = rawPrizeUpdatedAt.trim();
+      if (localSettings.assistantPrizeUpdatedAt !== trimmedUpdatedAt) {
+        merged.assistantPrizeUpdatedAt = trimmedUpdatedAt;
         changed = true;
       }
     }
@@ -835,34 +849,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const hasPrizeHistoryPatch =
       Boolean(assistantPrizeHistoryPatch) && typeof assistantPrizeHistoryPatch === 'object';
     const hasExplicitPrizeHistory = restSettings.assistantPrizeHistory !== undefined;
+    const hasTargetFieldsUpdate =
+      restSettings.assistantFaidaTarget !== undefined ||
+      restSettings.assistantFaidaPrize !== undefined ||
+      restSettings.assistantUnitTarget !== undefined ||
+      restSettings.assistantUnitPrize !== undefined;
+
+    const nowIso = new Date().toISOString();
 
     const mergedPrizeHistory = (() => {
       if (hasPrizeHistoryPatch) {
-        const base = sanitizeAssistantPrizeHistory(currentSettings.assistantPrizeHistory);
-        const patch = sanitizeAssistantPrizeHistory(assistantPrizeHistoryPatch, {
-          keepEmptyEntries: true,
-        });
-        const next = { ...base };
-        for (const [dateKey, entry] of Object.entries(patch)) {
-          if (entry.faidaTarget <= 0 && entry.unitTarget <= 0) {
-            delete next[dateKey];
-          } else {
-            next[dateKey] = entry;
-          }
+        let next = sanitizeAssistantPrizeHistory(currentSettings.assistantPrizeHistory);
+        const patchEntries = sanitizeAssistantPrizeHistory(assistantPrizeHistoryPatch);
+        for (const entry of patchEntries) {
+          next = upsertAssistantPrizeHistory(next, {
+            ...entry,
+            updatedAt: entry.updatedAt || nowIso,
+          });
         }
         return next;
       }
       if (hasExplicitPrizeHistory) {
         return sanitizeAssistantPrizeHistory(restSettings.assistantPrizeHistory);
       }
+      if (hasTargetFieldsUpdate) {
+        const nextFaidaTarget = Math.max(
+          0,
+          Number(
+            restSettings.assistantFaidaTarget !== undefined
+              ? restSettings.assistantFaidaTarget
+              : currentSettings.assistantFaidaTarget
+          ) || 0
+        );
+        const nextFaidaPrize = Math.max(
+          0,
+          Number(
+            restSettings.assistantFaidaPrize !== undefined
+              ? restSettings.assistantFaidaPrize
+              : currentSettings.assistantFaidaPrize
+          ) || 0
+        );
+        const nextUnitTarget = Math.max(
+          0,
+          Number(
+            restSettings.assistantUnitTarget !== undefined
+              ? restSettings.assistantUnitTarget
+              : currentSettings.assistantUnitTarget
+          ) || 0
+        );
+        const nextUnitPrize = Math.max(
+          0,
+          Number(
+            restSettings.assistantUnitPrize !== undefined
+              ? restSettings.assistantUnitPrize
+              : currentSettings.assistantUnitPrize
+          ) || 0
+        );
+        return upsertAssistantPrizeHistory(currentSettings.assistantPrizeHistory, {
+          effectiveDate: getLocalYMD(new Date()),
+          faidaTarget: nextFaidaTarget,
+          faidaPrize: nextFaidaPrize,
+          unitTarget: nextUnitTarget,
+          unitPrize: nextUnitPrize,
+          updatedAt: nowIso,
+        });
+      }
       return currentSettings.assistantPrizeHistory;
     })();
+
+    const prizeConfigChanged =
+      hasPrizeHistoryPatch || hasExplicitPrizeHistory || hasTargetFieldsUpdate;
 
     const updatedSettings = {
       ...currentSettings,
       ...restSettings,
       ...(mergedShopMap !== undefined ? { customerDetailsByShop: mergedShopMap } : {}),
       ...(mergedPrizeHistory !== undefined ? { assistantPrizeHistory: mergedPrizeHistory } : {}),
+      ...(prizeConfigChanged ? { assistantPrizeUpdatedAt: nowIso } : {}),
     };
     db.saveSettings(updatedSettings);
 
@@ -878,9 +941,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...(hasExplicitShopMap && !hasShopPatch
         ? { customerDetailsByShop: restSettings.customerDetailsByShop }
         : {}),
-      ...(hasPrizeHistoryPatch ? { assistantPrizeHistoryPatch } : {}),
-      ...(hasExplicitPrizeHistory && !hasPrizeHistoryPatch
-        ? { assistantPrizeHistory: mergedPrizeHistory }
+      ...(prizeConfigChanged && mergedPrizeHistory !== undefined
+        ? {
+            assistantPrizeHistory: mergedPrizeHistory,
+            assistantPrizeUpdatedAt: nowIso,
+          }
         : {}),
     };
 
@@ -915,13 +980,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             canonical.customer_details_by_shop === undefined &&
             canonical.customerDetailsByShop === undefined;
           const missingPrizeHistory =
-            hasPrizeHistoryPatch &&
+            prizeConfigChanged &&
             canonical.assistant_prize_history === undefined &&
             canonical.assistantPrizeHistory === undefined;
           if (missingShopMap || missingPrizeHistory) {
             enqueueFallback();
           }
-        } else if (hasShopPatch || hasPrizeHistoryPatch) {
+        } else if (hasShopPatch || prizeConfigChanged) {
           enqueueFallback();
         }
         return { success: true };
